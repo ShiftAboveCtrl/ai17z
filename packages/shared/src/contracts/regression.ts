@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { ChannelId } from './enums';
 import { PersonaDraft } from './persona';
 import { PolicyConfig } from './policy';
 
@@ -16,7 +17,8 @@ export const RegressionChecks = z.object({
 }).strict();
 export type RegressionChecks = z.infer<typeof RegressionChecks>;
 export interface RegressionSubject {
-  channel: 'x' | 'mock'; authorHandle: string; text: string;
+  /** `mock` for something typed; otherwise the channel of the account that read the post. */
+  channel: ChannelId; authorHandle: string; text: string;
   remoteId?: string | null; url?: string | null; authorId?: string | null; authorName?: string | null;
   parentText?: string | null; parentRemoteId?: string | null; conversationRef?: string | null;
   occurredAt?: string | null; gaps?: string[]; as?: 'MENTION' | 'KEYWORD_MATCH' | 'TARGET_ACCOUNT_ACTIVITY';
