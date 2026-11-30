@@ -7,6 +7,8 @@ import {
   fillComposer,
   fingerprint,
   readyForTyping,
+  typeIntoEditor,
+  typingBudgetMs,
   returnToIdle as kitReturnToIdle,
   visibleDialogOf,
   waitForEnabled,
@@ -39,7 +41,7 @@ export type { OpenComposer };
   the fingerprint that compares them. They are re-exported under the names this
   adapter has always had, so what imports them from here is untouched.
 */
-export { fingerprint, fillComposer, readyForTyping };
+export { fingerprint, fillComposer, readyForTyping, typeIntoEditor, typingBudgetMs };
 
 /**
  * Waits for a composer to appear, wherever X decided to put it.
@@ -252,6 +254,36 @@ async function scanForOwnReply(
   return null;
 }
 
+/** The most any account may post without long posts on X. A longer post needs them. */
+export const X_PLAIN_POST_CHARS = 280;
+
+/**
+ * Waits for X to enable the post button, and says why when it does not.
+ *
+ * A draft over 280 characters that X will not post is X's own limit for the
+ * account: long posts are not on. That is not a glitch a second try can fix and
+ * it is never answered by cutting the text, so it ends the job with a sentence
+ * naming the cause. A short draft keeps the old, retryable answer.
+ */
+export async function requirePostButton(submit: Locator, text: string): Promise<void> {
+  const enabled = await submit
+    .isEnabled()
+    .then((ok) => ok || waitForEnabled(submit, 10_000))
+    .catch(() => false);
+  if (enabled) return;
+  const chars = [...text].length;
+  if (chars > X_PLAIN_POST_CHARS) {
+    throw PipelineError.permanent(
+      'post_too_long_for_account',
+      `X would not let this account post ${chars} characters: it only accepts a post over ${X_PLAIN_POST_CHARS} characters from an account with long posts enabled. Nothing was posted and the text was not shortened. Turn long posts on for the account, or lower this project's post length.`,
+      { chars },
+    );
+  }
+  throw PipelineError.retryable(
+    'post_button_disabled',
+    'X did not enable the post button within ten seconds of the text being typed.',
+  );
+}
 
 /**
  * A post of ours that was found on the remote.
@@ -413,15 +445,12 @@ export async function postOwn(
     //
     // `aria-disabled` is what X actually sets, which Playwright's `isEnabled`
     // understands; the problem was never the predicate, only when it was asked.
-    const enabled = await submit
-      .isEnabled()
-      .then((ok) => ok || waitForEnabled(submit, 10_000))
-      .catch(() => false);
-    if (!enabled) {
-      throw PipelineError.retryable(
-        'post_button_disabled',
-        'X did not enable the post button within ten seconds of the text being typed.',
-      );
+    try {
+      await requirePostButton(submit, request.text);
+    } catch (error) {
+      // The draft is left in the composer otherwise, where the next post would find it.
+      await returnToIdle(page);
+      throw error;
     }
     /*
       From the first attempt to submit, every failure is ambiguous rather than
@@ -600,6 +629,16 @@ export async function replyOnPage(
         await returnToIdle(page);
         throw error;
       }
+    }
+
+    // Same check as postOwn: a thread part over 280 characters on an account
+    // without long posts fails here, permanently, rather than falling through
+    // to a keyboard submit and a retryable composer_did_not_close.
+    try {
+      await requirePostButton(opened.scope.locator(SEL.anySubmit).first(), request.text);
+    } catch (error) {
+      await returnToIdle(page);
+      throw error;
     }
 
     await submitComposer(page, opened);
