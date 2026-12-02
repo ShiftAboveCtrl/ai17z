@@ -209,6 +209,22 @@ export interface ActionRequest {
   media?: MediaAttachment[];
   /** Set only for a thread's reply to its own previous DB-confirmed part. */
   threadContinuation?: { previousPartStatusId: string };
+  /**
+   * Writes down something about this attempt, before the adapter does anything
+   * it cannot take back, and resolves only once it is stored.
+   *
+   * For a network whose read-back cannot otherwise tell this attempt's post
+   * from an earlier one with the same words: the adapter records what the
+   * account looked like beforehand, and recovery can then prove a post is new.
+   * Opaque to the runtime, which keeps it with the attempt and hands it back as
+   * `attemptNote`. An adapter that has no use for it ignores it.
+   */
+  recordAttempt?: (note: Record<string, unknown>) => Promise<void>;
+  /**
+   * What `recordAttempt` stored for the attempt being recovered, or absent when
+   * nothing was, which an adapter must read as "this cannot be proved".
+   */
+  attemptNote?: Record<string, unknown> | null;
 }
 
 export interface VerificationResult {

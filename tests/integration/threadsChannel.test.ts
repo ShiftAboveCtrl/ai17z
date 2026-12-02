@@ -5,6 +5,7 @@ import { buildServer } from '../../apps/api/src/server';
 import { installHarness } from '../support/harness';
 import { createFixture } from '../support/fixtures';
 import { uniqueSuffix } from '../support/db';
+import { startPreflight } from '@xbam/runtime';
 
 installHarness();
 
@@ -153,5 +154,52 @@ describe('linking an agent to a Threads account', () => {
     const linked = await link(auth, fixture.agentId, account.id);
 
     expect(linked.items.find((item) => item.accountId === account.id)?.actionType).toBe('REPLY');
+  });
+});
+
+describe('starting an agent on a Threads account', () => {
+  const capabilityBlockers = async (agentId: string) =>
+    (await startPreflight(agentId)).filter((blocker) => blocker.where === 'capabilities');
+
+  it('is not blocked for lack of a permission to reply, on the default grants', async () => {
+    const fixture = await createFixture();
+    const auth = await signIn(fixture.ownerEmail);
+    const account = await connect(auth, 'threads');
+    await accountsRepo.updateAccount(account.id, { status: 'CONNECTED' });
+    await link(auth, fixture.agentId, account.id);
+
+    expect([...(await capabilitiesRepo.grantsFor(fixture.agentId, account.id))].sort()).toEqual(['GENERATE', 'POST', 'READ']);
+    expect(await capabilityBlockers(fixture.agentId)).toEqual([]);
+  });
+
+  it('is blocked, in words about posting, when the permission to post is taken away', async () => {
+    const fixture = await createFixture();
+    const auth = await signIn(fixture.ownerEmail);
+    const account = await connect(auth, 'threads');
+    await accountsRepo.updateAccount(account.id, { status: 'CONNECTED' });
+    await link(auth, fixture.agentId, account.id);
+    await capabilitiesRepo.setGrants(fixture.agentId, account.id, ['READ', 'GENERATE'], null);
+
+    const blockers = await capabilityBlockers(fixture.agentId);
+    expect(blockers).toHaveLength(1);
+    expect(blockers[0]!.what).toBe(`This agent is not permitted to post through @${account.handle}.`);
+    expect(blockers[0]!.fix).toBe('Grant it the post capability on the account.');
+    expect(blockers[0]!.what).not.toMatch(/reply/);
+  });
+
+  it('still asks X for the permission to reply, and only that', async () => {
+    const fixture = await createFixture();
+    const auth = await signIn(fixture.ownerEmail);
+    const account = await connect(auth, 'x');
+    await accountsRepo.updateAccount(account.id, { status: 'CONNECTED' });
+    await link(auth, fixture.agentId, account.id);
+
+    expect(await capabilityBlockers(fixture.agentId)).toEqual([]);
+
+    await capabilitiesRepo.setGrants(fixture.agentId, account.id, ['READ', 'GENERATE', 'POST'], null);
+    const blockers = await capabilityBlockers(fixture.agentId);
+    expect(blockers).toHaveLength(1);
+    expect(blockers[0]!.what).toBe(`This agent is not permitted to reply through @${account.handle}.`);
+    expect(blockers[0]!.fix).toBe('Grant it the reply capability on the account.');
   });
 });

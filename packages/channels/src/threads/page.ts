@@ -52,53 +52,80 @@ const MAX_POSTS_READ = 20;
 const READ_TIMEOUT_MS = 15_000;
 
 /**
- * The posts on the page, in the order the page lists them.
+ * The function sent into the page to find posts, as source text.
  *
- * Starts from each post's own link and climbs to the largest ancestor that
+ * **A string on purpose, and plain JavaScript.** A function written inline here
+ * is compiled by whatever runs this package, and the installed worker runs it
+ * under tsx, which keeps function names and so wraps every named function in a
+ * `__name(...)` helper. Playwright serialises the compiled function into the
+ * page, the helper is not there, and the evaluation throws a ReferenceError that
+ * the caller can only read as "no posts". Vitest compiles differently and never
+ * shows it, which is how it shipped once. Text is not compiled, so what runs in
+ * the page is exactly what is written here, and no helper is ever injected into
+ * the real site to make a transform work.
+ *
+ * It starts from each post's own link and climbs to the largest ancestor that
  * still holds exactly one distinct post link. That is the post's cell, found
  * without a single class name or test id, so a restyle of Threads cannot
  * quietly turn this into a reader of the wrong thing. The climb stops at the
  * page's main region: on a profile with a single post the largest ancestor
  * would otherwise be the whole page, bio included, and a bio that happened to
  * contain the words being looked for would read as the post.
- *
- * Returns an empty list for a page with no posts and **also** for one that
- * would not answer, because the callers treat both the same way: not seen is
- * not the same as not sent, and neither is ever reported as proof.
  */
-export async function readPosts(page: Page, max = MAX_POSTS_READ): Promise<PostSnapshot[]> {
-  const evaluation = page
-    .evaluate(
-      (args) => {
-        const pattern = new RegExp(args.pattern);
-        const codeOf = (element: Element): string | null => pattern.exec(element.getAttribute('href') ?? '')?.[2] ?? null;
-        const links = Array.from(document.querySelectorAll(args.postLink));
-        const found: { href: string; text: string; createdAt: string | null }[] = [];
-        const seen = new Set<string>();
-        for (const link of links) {
-          const code = codeOf(link);
-          if (!code || seen.has(code)) continue;
-          seen.add(code);
-          let cell: Element = link;
-          for (let depth = 0; depth < 14; depth += 1) {
-            const parent = cell.parentElement;
-            if (!parent || parent === document.body || parent.tagName === 'MAIN' || parent.getAttribute('role') === 'main') break;
-            const codes = new Set(Array.from(parent.querySelectorAll(args.postLink)).map(codeOf).filter(Boolean));
-            if (codes.size !== 1) break;
-            cell = parent;
-          }
-          found.push({
-            href: link.getAttribute('href') ?? '',
-            text: (cell as HTMLElement).innerText ?? '',
-            createdAt: (cell.querySelector('time') ?? link.querySelector('time'))?.getAttribute('datetime') ?? null,
-          });
-          if (found.length >= args.max) break;
-        }
-        return found;
-      },
-      { pattern: POST_LINK_PATTERN, postLink: SEL.postLink, max },
-    )
-    .catch(() => null);
+const FIND_POSTS_IN_PAGE = `(args) => {
+  const pattern = new RegExp(args.pattern);
+  const links = Array.prototype.slice.call(document.querySelectorAll(args.postLink));
+  const codes = (parent) => {
+    const seen = {};
+    let count = 0;
+    const inside = parent.querySelectorAll(args.postLink);
+    for (let i = 0; i < inside.length; i += 1) {
+      const m = pattern.exec(inside[i].getAttribute('href') || '');
+      if (m && !seen[m[2]]) { seen[m[2]] = true; count += 1; }
+    }
+    return count;
+  };
+  const found = [];
+  const seenCodes = {};
+  for (let i = 0; i < links.length; i += 1) {
+    const link = links[i];
+    const m = pattern.exec(link.getAttribute('href') || '');
+    if (!m || seenCodes[m[2]]) continue;
+    seenCodes[m[2]] = true;
+    let cell = link;
+    for (let depth = 0; depth < 14; depth += 1) {
+      const parent = cell.parentElement;
+      if (!parent || parent === document.body || parent.tagName === 'MAIN' || parent.getAttribute('role') === 'main') break;
+      if (codes(parent) !== 1) break;
+      cell = parent;
+    }
+    const time = cell.querySelector('time') || link.querySelector('time');
+    found.push({
+      href: link.getAttribute('href') || '',
+      text: cell.innerText || '',
+      createdAt: time ? time.getAttribute('datetime') : null,
+    });
+    if (found.length >= args.max) break;
+  }
+  return found;
+}`;
+
+/**
+ * The posts on the page, in page order, or null when the page could not be read.
+ *
+ * Null and an empty list are different answers and the callers need both: an
+ * empty list is a profile with nothing on it, which is evidence, and null is a
+ * renderer that failed or would not answer, which is not. Conflating them is how
+ * a failed read of the profile before a post would have read as "no earlier
+ * posts" and let any later match look new.
+ */
+export async function tryReadPosts(page: Page, max = MAX_POSTS_READ): Promise<PostSnapshot[] | null> {
+  // A string is an expression, and one that evaluates to a function is not
+  // called, so the call is written into the text with its arguments as JSON.
+  const call = `(${FIND_POSTS_IN_PAGE})(${JSON.stringify({ pattern: POST_LINK_PATTERN, postLink: SEL.postLink, max })})`;
+  const evaluation = (page.evaluate(call) as Promise<
+    { href: string; text: string; createdAt: string | null }[]
+  >).catch(() => null);
 
   // A renderer that has stopped answering must not hold the action tab for ever.
   let timer: NodeJS.Timeout | undefined;
@@ -110,7 +137,7 @@ export async function readPosts(page: Page, max = MAX_POSTS_READ): Promise<PostS
   ]).finally(() => {
     if (timer) clearTimeout(timer);
   });
-  if (!raw) return [];
+  if (!raw) return null;
 
   const posts: PostSnapshot[] = [];
   for (const item of raw) {
@@ -125,4 +152,9 @@ export async function readPosts(page: Page, max = MAX_POSTS_READ): Promise<PostS
     });
   }
   return posts;
+}
+
+/** The posts on the page, with a page that would not answer reading as an empty one. */
+export async function readPosts(page: Page, max = MAX_POSTS_READ): Promise<PostSnapshot[]> {
+  return (await tryReadPosts(page, max)) ?? [];
 }

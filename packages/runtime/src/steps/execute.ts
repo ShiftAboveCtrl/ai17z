@@ -229,6 +229,11 @@ export function actionIdempotencyKeyFor(input: {
   });
 }
 
+/** What an adapter stored about an attempt, when it stored an object. */
+function noteOf(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
 interface ThreadPart { updateId: string; index: number; previousPartStatusId: string | null }
 
 export async function stepExecute(bundle: JobBundle): Promise<void> {
@@ -549,7 +554,7 @@ async function executePart(bundle: JobBundle, threadPart?: ThreadPart): Promise<
     // What the earlier attempt actually sent, which is what might be on the
     // account. The job's text may have been edited since; looking for the new
     // wording would miss a post that went out under the old one.
-    const attempted = action.payload as { text?: unknown; targetRef?: unknown };
+    const attempted = action.payload as { text?: unknown; targetRef?: unknown; attemptNote?: unknown };
     const attemptedText = typeof attempted.text === 'string' ? attempted.text : output;
     const attemptedTarget = typeof attempted.targetRef === 'string' ? attempted.targetRef : targetRef;
     const already = adapter.wasAlreadyDone
@@ -560,6 +565,7 @@ async function executePart(bundle: JobBundle, threadPart?: ThreadPart): Promise<
             text: attemptedText,
             idempotencyKey: job.channel === 'farcaster' ? actionIdempotencyKey : job.idempotencyKey,
             dryRun: false,
+            attemptNote: noteOf(attempted.attemptNote),
           })
           .catch(() => null)
       : null;
@@ -637,6 +643,7 @@ async function executePart(bundle: JobBundle, threadPart?: ThreadPart): Promise<
         text: output,
         idempotencyKey: job.channel === 'farcaster' ? actionIdempotencyKey : job.idempotencyKey,
         dryRun: false,
+        attemptNote: noteOf((action.payload as { attemptNote?: unknown }).attemptNote),
       })
       .catch(() => null);
 
@@ -708,6 +715,12 @@ async function executePart(bundle: JobBundle, threadPart?: ThreadPart): Promise<
       text: output,
       idempotencyKey: job.channel === 'farcaster' ? actionIdempotencyKey : job.idempotencyKey,
       dryRun: job.dryRun,
+      // Kept with the attempt, in the row that recovery reads. Written under the
+      // text and target this attempt is for, because a recovery that proved the
+      // earlier send absent has just replaced the payload with exactly those.
+      recordAttempt: async (note) => {
+        await actionsRepo.setActionPayload(action.id, { text: output, targetRef, attemptNote: note });
+      },
       ...(media.length > 0 ? { media } : {}),
       ...(threadPart?.previousPartStatusId && !job.dryRun && targetRef === threadPart.previousPartStatusId
         ? { threadContinuation: { previousPartStatusId: threadPart.previousPartStatusId } } : {}),

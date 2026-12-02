@@ -3,8 +3,10 @@ import type { Page } from 'playwright';
 import { PipelineError } from '@xbam/shared';
 import type { ActionRequest, ChannelContext, VerificationResult } from '../../packages/channels/src/contract';
 import { observeAuthPage } from '../../packages/channels/src/threads/auth';
+import { attemptNote, baselineFrom } from '../../packages/channels/src/threads/attempt';
 import {
   findOwnPost,
+  lookForPriorAttempt,
   publishOnPage,
   readBackVerdict,
   type PublishInput,
@@ -45,6 +47,8 @@ beforeEach(async () => {
   fake.signedIn = true;
   fake.composerPresent = true;
   fake.submit = 'accepted';
+  fake.profileBroken = false;
+  notes.length = 0;
   await page?.close();
   page = await fake.page();
 });
@@ -64,7 +68,18 @@ const QUICK: Pick<PublishInput, 'readBack' | 'waits'> = {
   waits: { composerCloseMs: 2_000, afterSubmitMs: 50 },
 };
 
-const publish = (text: string) => publishOnPage(page, { text, me: [ME], verification: VERIFIED, ...QUICK });
+const notes: { note: Record<string, unknown>; submissionsSoFar: number }[] = [];
+const publish = (text: string, extra: Partial<PublishInput> = {}) =>
+  publishOnPage(page, {
+    text,
+    me: [ME],
+    verification: VERIFIED,
+    recordAttempt: async (note) => {
+      notes.push({ note, submissionsSoFar: fake.submissions.length });
+    },
+    ...QUICK,
+    ...extra,
+  });
 
 const profile = async () => page.goto(`https://www.threads.com/@${ME}`, { waitUntil: 'domcontentloaded' });
 
@@ -112,16 +127,18 @@ describe('reading posts off a profile', () => {
 
 describe('finding a post that is ours', () => {
   const NO_RELOAD = { waitBeforeLookMs: () => 0, reloads: 0 };
+  /** A profile read before the attempt that held none of the posts under test. */
+  const NOTHING_BEFORE: ReadonlySet<string> = new Set();
 
   it('matches on author and text, and says whether it carries the whole draft', async () => {
     await profile();
-    const found = await findOwnPost(page, 'Notes from the bench: the kiln finally holds temperature.', [ME], NO_RELOAD);
+    const found = await findOwnPost(page, 'Notes from the bench: the kiln finally holds temperature.', [ME], NO_RELOAD, NOTHING_BEFORE);
     expect(found).toEqual({ code: CODE_MINE, url: `https://www.threads.com/@${ME}/post/${CODE_MINE}`, exact: true });
   });
 
   it('matches through punctuation, case and spacing, as a rendered mention would differ', async () => {
     await profile();
-    const found = await findOwnPost(page, 'NOTES from the bench; the kiln   finally holds temperature!', [ME], NO_RELOAD);
+    const found = await findOwnPost(page, 'NOTES from the bench; the kiln   finally holds temperature!', [ME], NO_RELOAD, NOTHING_BEFORE);
     expect(found?.code).toBe(CODE_MINE);
   });
 
@@ -133,26 +150,27 @@ describe('finding a post that is ours', () => {
       'Second post, wrapped in different elements on purpose: glaze test number four came out matte. Then the second firing cracked it.',
       [ME],
       NO_RELOAD,
+      NOTHING_BEFORE,
     );
     expect(found).toMatchObject({ code: 'D1xYzAbCdEf', exact: false });
   });
 
   it('does not take somebody else\'s post for ours, even with the same words', async () => {
     await profile();
-    expect(await findOwnPost(page, 'Somebody else wrote this and it was reposted here.', [ME], NO_RELOAD)).toBeNull();
+    expect(await findOwnPost(page, 'Somebody else wrote this and it was reposted here.', [ME], NO_RELOAD, NOTHING_BEFORE)).toBeNull();
   });
 
   it('does not find words that only the bio has', async () => {
     await profile();
-    expect(await findOwnPost(page, 'quarterly report summary in the bio that must never count as a post', [ME], NO_RELOAD)).toBeNull();
+    expect(await findOwnPost(page, 'quarterly report summary in the bio that must never count as a post', [ME], NO_RELOAD, NOTHING_BEFORE)).toBeNull();
   });
 
   it('finds nothing in an empty draft rather than everything', async () => {
     await profile();
-    expect(await findOwnPost(page, '  ...  ', [ME], NO_RELOAD)).toBeNull();
+    expect(await findOwnPost(page, '  ...  ', [ME], NO_RELOAD, NOTHING_BEFORE)).toBeNull();
   });
 
-  it('turns what it saw into the verdict recovery reads: proof when found, never proof when not', () => {
+  it('turns what it saw into the verdict recovery reads: proof only for the whole draft', () => {
     expect(readBackVerdict({ code: CODE_MINE, url: 'https://www.threads.com/@someone_test/post/C8aBcD3eFgH', exact: true })).toMatchObject({
       done: true,
       remoteActionId: CODE_MINE,
@@ -160,6 +178,8 @@ describe('finding a post that is ours', () => {
     });
     const absent = readBackVerdict(null);
     expect(absent).toMatchObject({ done: false, remoteActionId: null, conclusive: false });
+    // Part of the text is something sent, and not the post that was approved.
+    expect(readBackVerdict({ code: CODE_MINE, url: null, exact: false })).toMatchObject({ done: false, conclusive: false });
   });
 });
 
@@ -326,5 +346,152 @@ describe('what the Threads adapter refuses, in a sentence and before it opens a 
     expect(verified.detail).toMatch(/not supported/i);
     const done = await threadsAdapter.wasAlreadyDone!(ctx, request({ type: 'REPLY', targetRef: 'x' }));
     expect(done).toMatchObject({ done: false, conclusive: false });
+  });
+});
+
+/**
+ * A post is this attempt's only if it was not there before it.
+ *
+ * The first version of the read-back matched the first sixty characters of the
+ * draft against any of the account's recent posts, so an account that opens its
+ * weekly report the same way every week had a refused new post confirmed under
+ * last week's address, and a recovery reported an action that never happened as
+ * done. What was on the profile beforehand is written down before Post is
+ * pressed and everything afterwards is judged against it.
+ */
+describe('telling the post this attempt made from an older one', () => {
+  const OLD = 'Here is the weekly field report from the workshop and the latest results. The red glaze worked.';
+  const NEW = 'Here is the weekly field report from the workshop and the latest results. The blue glaze failed.';
+  const seedOld = (text = OLD) => fake.posts.unshift({ code: 'OldPost001', text, visibleFromLoad: 1 });
+  const NO_WAIT = { waitBeforeLookMs: () => 0, reloads: 0 };
+
+  describe('a fresh send', () => {
+    it('writes down what the profile held before anything is typed, and before Post is pressed', async () => {
+      seedOld();
+      await publish(NEW);
+      expect(notes).toHaveLength(1);
+      expect(notes[0]!.submissionsSoFar).toBe(0);
+      expect(notes[0]!.note).toMatchObject({ kind: 'threads.profile_before_post', handle: ME });
+      expect(notes[0]!.note.codes).toEqual(expect.arrayContaining(['OldPost001', CODE_MINE]));
+    }, 60_000);
+
+    it('does not confirm a refused post under an older post with the same opening', async () => {
+      seedOld();
+      fake.submit = 'refused_composer_open';
+      const result = await publish(NEW);
+      expect(fake.submissions).toEqual([NEW]);
+      expect(result.remoteActionId).toBeNull();
+      expect(result.verification.evidence).toMatchObject({ readBackConfirmed: false });
+    }, 60_000);
+
+    it('does not confirm a refused post under an older post with exactly the same words', async () => {
+      seedOld(OLD);
+      fake.submit = 'refused_composer_open';
+      const result = await publish(OLD);
+      expect(result.remoteActionId).toBeNull();
+      expect(result.verification.evidence).toMatchObject({ readBackConfirmed: false });
+    }, 60_000);
+
+    it('confirms the new post under its own address when it was accepted', async () => {
+      seedOld();
+      const result = await publish(NEW);
+      expect(result.verification.evidence).toMatchObject({ readBackConfirmed: true, draftExact: true });
+      expect(result.remoteActionId).toMatch(/^Fake/);
+      expect(result.remoteActionId).not.toBe('OldPost001');
+    }, 60_000);
+
+    it('holds a new post that carries only part of the draft, and says its address', async () => {
+      fake.submit = 'accepted_truncated';
+      const draft =
+        'The first firing went well and the second one is booked for Thursday, after the glaze has had a full day to dry, and then we will see whether the matte finish holds on the larger pieces.';
+      const result = await publish(draft);
+      expect(result.remoteActionId).toBeNull();
+      expect(result.verification.evidence).toMatchObject({ readBackConfirmed: false, draftExact: false });
+      expect(String(result.verification.evidence.postCode)).toMatch(/^Fake/);
+      expect(result.verification.detail).toMatch(/only part of this text/);
+    }, 60_000);
+  });
+
+  describe('a recovery', () => {
+    const baselineOf = (...codes: string[]): ReadonlySet<string> => new Set(codes);
+
+    it('says unknown, not done, for an older post with the same opening and nothing new', async () => {
+      seedOld();
+      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], baseline: baselineOf('OldPost001', CODE_MINE, 'D1xYzAbCdEf'), readBack: NO_WAIT });
+      expect(verdict).toMatchObject({ done: false, conclusive: false, remoteActionId: null });
+    });
+
+    it('says done, and conclusively, for a new post that carries the whole draft', async () => {
+      seedOld();
+      fake.posts.unshift({ code: 'NewPost002', text: NEW, visibleFromLoad: 1 });
+      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], baseline: baselineOf('OldPost001', CODE_MINE, 'D1xYzAbCdEf'), readBack: NO_WAIT });
+      expect(verdict).toMatchObject({ done: true, conclusive: true, remoteActionId: 'NewPost002' });
+    });
+
+    it('never calls a partial match proof, even when the older post is not in the baseline', async () => {
+      seedOld();
+      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], baseline: baselineOf(), readBack: NO_WAIT });
+      expect(verdict).toMatchObject({ done: false, conclusive: false });
+      expect(verdict.detail).toMatch(/only part of this text/);
+    });
+
+    it('finds nothing when the baseline is not known, which is the safe answer', async () => {
+      fake.posts.unshift({ code: 'NewPost002', text: NEW, visibleFromLoad: 1 });
+      await page.goto(`https://www.threads.com/@${ME}`, { waitUntil: 'domcontentloaded' });
+      expect(await findOwnPost(page, NEW, [ME], NO_WAIT, null)).toBeNull();
+    });
+
+    it('is answered by the adapter, without a browser, as unknown when the attempt left no note', async () => {
+      const ctx = { account: { handle: ME, settings: {} } } as unknown as ChannelContext;
+      const noNote = await threadsAdapter.wasAlreadyDone!(ctx, { type: 'POST', targetRef: null, text: NEW, idempotencyKey: 'k', dryRun: false });
+      expect(noNote).toMatchObject({ done: false, conclusive: false });
+      expect(noNote.detail).toMatch(/no record of what the profile held/);
+      const wrongAccount = await threadsAdapter.wasAlreadyDone!(ctx, {
+        type: 'POST',
+        targetRef: null,
+        text: NEW,
+        idempotencyKey: 'k',
+        dryRun: false,
+        attemptNote: attemptNote('somebody_else', ['OldPost001']),
+      });
+      expect(wrongAccount).toMatchObject({ done: false, conclusive: false });
+    });
+
+    it('reads a note back only if it is the right kind, for this account, and well formed', () => {
+      expect(baselineFrom(attemptNote(ME, ['a1', 'b2']), ME)).toEqual(new Set(['a1', 'b2']));
+      expect(baselineFrom(attemptNote('other', ['a1']), ME)).toBeNull();
+      expect(baselineFrom({ kind: 'something.else', handle: ME, codes: [] }, ME)).toBeNull();
+      expect(baselineFrom({ kind: 'threads.profile_before_post', handle: ME, codes: [1] }, ME)).toBeNull();
+      expect(baselineFrom({ kind: 'threads.profile_before_post', handle: ME }, ME)).toBeNull();
+      expect(baselineFrom(null, ME)).toBeNull();
+      // An empty profile is a baseline; a missing note is not.
+      expect(baselineFrom(attemptNote(ME, []), ME)).toEqual(new Set());
+    });
+  });
+
+  describe('when it cannot be told apart, nothing is sent', () => {
+    it('refuses to post when the profile cannot be read first, and sends nothing', async () => {
+      fake.profileBroken = true;
+      const error = await publish(NEW).catch((e: unknown) => e);
+      expect(error).toMatchObject({ reason: 'profile_unreadable', errorClass: 'RETRYABLE' });
+      expect(fake.submissions).toEqual([]);
+      expect(notes).toEqual([]);
+    }, 60_000);
+
+    it('refuses to post when the note cannot be stored, and sends nothing', async () => {
+      const error = await publish(NEW, {
+        recordAttempt: async () => {
+          throw new Error('the database is not answering');
+        },
+      }).catch((e: unknown) => e);
+      expect(error).toMatchObject({ reason: 'attempt_not_recorded', errorClass: 'RETRYABLE' });
+      expect(fake.submissions).toEqual([]);
+    }, 60_000);
+
+    it('refuses to post for an account with no handle, and sends nothing', async () => {
+      const error = await publish(NEW, { me: [] }).catch((e: unknown) => e);
+      expect(error).toMatchObject({ reason: 'handle_unknown', errorClass: 'RETRYABLE' });
+      expect(fake.submissions).toEqual([]);
+    }, 60_000);
   });
 });

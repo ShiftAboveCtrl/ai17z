@@ -79,17 +79,28 @@ Threads': selectors, wording, and the order of the steps.
 `publishOnPage` runs the whole of it against a page, so a test can drive it
 without a session.
 
-1. Open the home page and find a composer: one already on the page, or the one
+1. Read the account's profile and write down which of its posts are already
+   there, with the attempt (`recordAttempt`, kept in the action row). If the
+   profile cannot be read, or the note cannot be stored, nothing is typed.
+2. Open the home page and find a composer: one already on the page, or the one
    the Create control opens. The editor is focused and typed into, never clicked.
-2. Type the draft in chunks and read the whole of it back before anything is
+3. Type the draft in chunks and read the whole of it back before anything is
    submitted. A composer holding the wrong text is the one situation where doing
    nothing is the job.
-3. Wait for the Post button to be enabled, then press it. Nothing is sent by a
+4. Wait for the Post button to be enabled, then press it. Nothing is sent by a
    keyboard shortcut: Threads' is not known, and a key that does nothing in a
    rich text editor adds a line break to a draft already proved correct.
-4. Go to the account's profile and look for the post, reloading and looking
+5. Go to the account's profile and look for the post, reloading and looking
    again up to three times, because a profile lags behind a post Threads has
    accepted.
+
+**What counts as the post.** A post by this account that was **not** in the note
+and says the **whole** draft once punctuation, case and spacing are put aside.
+An older post that opens the same way, an older post with exactly the same words,
+and a new post carrying only part of the draft are all *not* confirmation. An
+account that opens its weekly report the same way every week must not have a
+refused post confirmed under last week's address. A new post with only part of the
+draft is public and so is never sent again; it is held with its address.
 
 **Three outcomes, and what each means.** Found on the profile is *confirmed*.
 Anything from the first press of Post that cannot end in a found post is
@@ -106,8 +117,10 @@ as it is when the composer closed, and a post found there is confirmed whatever
 the composer did.
 
 **An action left `EXECUTING` by a dead worker is retaken, then checked.**
-`wasAlreadyDone` goes to the profile and looks for the text. Finding it is proof
-(`conclusive: true`). Not finding it is never proof, because a profile lags, so
+`wasAlreadyDone` is handed the note the attempt stored (`attemptNote`) and looks
+for a post that is new against it and carries the whole text. Finding it is proof
+(`conclusive: true`). With no note there is nothing to tell a match from an older
+post, so it says unknown without opening a browser. Not finding it is never proof, because a profile lags, so
 absence is reported without `conclusive` and anything that must never send twice
 reads it as unknown.
 

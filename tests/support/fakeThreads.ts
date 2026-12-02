@@ -34,9 +34,11 @@ export type Submit =
   /** The composer closes and the post never appears. */
   | 'vanished'
   /** Accepted, but the profile only draws it from its second load on: a lagging profile. */
-  | 'accepted_late';
+  | 'accepted_late'
+  /** Accepted and live, but the page keeps only the first 110 characters: a post that is not the draft. */
+  | 'accepted_truncated';
 
-interface Posted {
+export interface Posted {
   code: string;
   text: string;
   /** The profile load from which this post is drawn. */
@@ -49,6 +51,8 @@ export class FakeThreads {
   readonly posts: Posted[] = [];
   profileLoads = 0;
   signedIn = true;
+  /** When true the profile page is Threads' error page, with no posts on it. */
+  profileBroken = false;
   /** When false the home page has no Create control at all. */
   composerPresent = true;
   submit: Submit = 'accepted';
@@ -89,14 +93,22 @@ export class FakeThreads {
       const code = `Fake${(this.serial += 1).toString().padStart(7, '0')}`;
       const live = this.submit !== 'refused_composer_open' && this.submit !== 'vanished';
       if (live) {
-        this.posts.unshift({ code, text, visibleFromLoad: this.submit === 'accepted_late' ? 2 : 1 });
+        this.posts.unshift({
+          code,
+          text: this.submit === 'accepted_truncated' ? text.slice(0, 110) : text,
+          visibleFromLoad: this.submit === 'accepted_late' ? 2 : 1,
+        });
       }
-      const close = this.submit === 'accepted' || this.submit === 'vanished' || this.submit === 'accepted_late';
+      const close = ['accepted', 'vanished', 'accepted_late', 'accepted_truncated'].includes(this.submit);
       await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ close }) });
       return;
     }
     if (url.pathname === '/@' + ME) {
       this.profileLoads += 1;
+      if (this.profileBroken) {
+        await html('<main><p>Something went wrong. Try again later.</p></main>');
+        return;
+      }
       const drawn = this.posts
         .filter((post) => this.profileLoads >= post.visibleFromLoad)
         .map(

@@ -11,7 +11,8 @@ import {
   type OpenComposer,
 } from '../browserKit';
 import { SEL, THREADS_URLS } from './selectors';
-import { goto, readPosts, readText, settle } from './page';
+import { goto, readPosts, readText, settle, tryReadPosts } from './page';
+import { attemptNote } from './attempt';
 import { looksLikeThreadsBroke, profileUrl } from './targets';
 
 /**
@@ -80,20 +81,31 @@ export interface OwnPost {
 }
 
 /**
- * Looks for a post of ours on the page it is on, matching on author and text.
+ * Looks for the post this attempt made, on the page it is on.
  *
- * Found is proof. Not found never is: a profile lags, and a page that did not
- * draw reads the same as a profile with nothing on it. `exact` is separate from
- * found because they have different consequences: not finding the post may mean
- * nothing was sent, while finding a shortened one means something was sent and
- * must never be sent again.
+ * What counts is narrow on purpose. A post is this attempt's only when it is by
+ * this account, **was not on the profile before the attempt** (`baseline`), and
+ * says the whole draft once punctuation, case and spacing are put aside. A post
+ * that merely opens the same way, or one that was already there, is not
+ * evidence: an account that reuses a long introduction would otherwise have a
+ * refused post confirmed under last week's address.
+ *
+ * `baseline` null means the earlier posts are not known, and then nothing can be
+ * told apart from them, so nothing is found. That is the safe direction: absence
+ * is held for the owner, never reported as success and never a reason to send.
+ *
+ * A new post that carries only the first part of the draft is returned with
+ * `exact: false`. Something was sent, and it must never be sent again, but it
+ * is not the post that was approved either, so callers do not call it done.
  */
 export async function findOwnPost(
   page: Page,
   text: string,
   me: readonly string[],
   pacing: ReadBackPacing = DEFAULT_READ_BACK,
+  baseline: ReadonlySet<string> | null = null,
 ): Promise<OwnPost | null> {
+  if (!baseline) return null;
   // Sixty characters of fingerprint, not forty of raw text: stripping the
   // punctuation costs length, and a short needle matches the wrong post.
   const needle = fingerprint(text).slice(0, 60);
@@ -101,50 +113,76 @@ export async function findOwnPost(
   const whole = fingerprint(text);
 
   const scan = async (): Promise<OwnPost | null> => {
+    let partial: OwnPost | null = null;
     for (const post of await readPosts(page)) {
-      if (!me.includes(post.authorHandle)) continue;
+      if (!me.includes(post.authorHandle) || baseline.has(post.code)) continue;
       const seen = fingerprint(post.text);
       if (!seen.includes(needle)) continue;
-      return { code: post.code, url: post.url, exact: seen.includes(whole) };
+      if (seen.includes(whole)) return { code: post.code, url: post.url, exact: true };
+      partial ??= { code: post.code, url: post.url, exact: false };
     }
-    return null;
+    return partial;
   };
 
   const first = await scan();
-  if (first) return first;
+  if (first?.exact) return first;
 
+  // A partial match is looked past once more: the profile may still be drawing
+  // the end of a post, and the whole post is the only thing that confirms.
+  let best = first;
   for (let attempt = 0; attempt < pacing.reloads; attempt += 1) {
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => undefined);
     await sleep(pacing.waitBeforeLookMs(attempt));
     const found = await scan();
-    if (found) return found;
+    if (found?.exact) return found;
+    best ??= found;
   }
-  return null;
+  return best;
 }
 
 /**
  * What a look at the profile for an earlier attempt can honestly say.
  *
- * Finding it is proof. Not finding it never is, so absence is reported without
- * `conclusive`, and anything that must never send twice reads it as unknown.
+ * Only the whole of the draft, in a post that was not there before, is proof
+ * (`done`, `conclusive`). Not finding it never is, and neither is a post that
+ * carries part of it: that one means something went out, so it is reported as
+ * not done and not conclusive, which the runtime holds for the owner instead of
+ * sending again.
  */
 export function readBackVerdict(found: OwnPost | null) {
-  if (!found) {
+  if (found?.exact) {
     return {
-      done: false,
-      remoteActionId: null,
-      remoteActionUrl: null,
-      detail: 'Nothing matching this text was seen on the profile.',
-      conclusive: false,
+      done: true,
+      remoteActionId: found.code,
+      remoteActionUrl: found.url,
+      detail: `This was already sent as post ${found.code}; the previous attempt succeeded before it was recorded.`,
+      conclusive: true,
     };
   }
   return {
-    done: true,
-    remoteActionId: found.code,
-    remoteActionUrl: found.url,
-    detail: `This was already sent as post ${found.code}; the previous attempt succeeded before it was recorded.`,
-    conclusive: true,
+    done: false,
+    remoteActionId: null,
+    remoteActionUrl: null,
+    detail: found
+      ? `A new post (${found.code}) carrying only part of this text appeared on the profile, so something was sent. It is not the post that was approved.`
+      : 'No new post matching this text was seen on the profile.',
+    conclusive: false,
   };
+}
+
+/**
+ * Looks on the profile for a post an earlier attempt may have made.
+ *
+ * What recovery asks, with the baseline the attempt stored. Opens the profile and
+ * answers with the verdict the runtime reads: proof only for a new post carrying
+ * the whole draft, and otherwise "unknown", which it holds for the owner.
+ */
+export async function lookForPriorAttempt(
+  page: Page,
+  input: { text: string; me: readonly string[]; baseline: ReadonlySet<string>; readBack?: ReadBackPacing },
+) {
+  await goto(page, profileUrl(input.me[0]!));
+  return readBackVerdict(await findOwnPost(page, input.text, input.me, input.readBack, input.baseline));
 }
 
 /** The dialog a person can actually see. Threads renders more than one dialog node. */
@@ -276,6 +314,8 @@ export interface PublishInput {
   verification: VerificationResult;
   readBack?: ReadBackPacing;
   waits?: SubmitWaits;
+  /** Stores the profile as it was before the post, with the attempt. See `attempt.ts`. */
+  recordAttempt?: (note: Record<string, unknown>) => Promise<void>;
 }
 
 /**
@@ -286,8 +326,10 @@ export interface PublishInput {
  *
  * **Outcomes, and what each means to the executor:**
  *
- * - Confirmed: the post was found on the profile. `EXECUTED` with
- *   `readBackConfirmed: true` and its code.
+ * - Confirmed: a post that was not on the profile before, and says the whole
+ *   draft, was found there. `EXECUTED` with `readBackConfirmed: true` and its
+ *   code. Nothing short of that is confirmation: an older post with the same
+ *   opening, or a new one with only part of the text, is held.
  * - Unconfirmed: anything from the first attempt to submit onwards that could
  *   not end in a found post. `EXECUTED` with `readBackConfirmed: false`, which
  *   the executor holds for the owner and never sends again. It is returned and
@@ -305,6 +347,45 @@ export interface PublishInput {
 export async function publishOnPage(page: Page, input: PublishInput): Promise<ActionResult> {
   const { text, me, verification } = input;
   const waits = input.waits ?? DEFAULT_SUBMIT_WAITS;
+
+  /*
+    What the profile holds now, read and stored before anything is typed.
+
+    Everything after Post is pressed is judged against it: a post is this
+    attempt's only if it was not here. Doing it first, and refusing to go on
+    without it, is what keeps "I cannot tell" from arriving after the fact, when
+    the only safe answer is to hold a post that may well be live. Nothing has
+    been sent yet, so each failure here is retryable.
+  */
+  const handle = me[0];
+  if (!handle) {
+    throw PipelineError.retryable(
+      'handle_unknown',
+      'This account has no handle recorded, so a post could not be told apart from earlier ones afterwards. Nothing was sent.',
+    );
+  }
+  await goto(page, profileUrl(handle));
+  // An error page and an empty profile both show no posts, and only the second is
+  // evidence that there were none. A page with posts on it is not an error page.
+  const read = await tryReadPosts(page);
+  const before = read && (read.length > 0 || !looksLikeThreadsBroke(await readText(page))) ? read : null;
+  if (!before) {
+    throw PipelineError.retryable(
+      'profile_unreadable',
+      'The profile could not be read before posting, so a new post could not be told apart from an older one afterwards. Nothing was sent.',
+    );
+  }
+  const baseline = new Set(before.filter((post) => me.includes(post.authorHandle)).map((post) => post.code));
+  if (input.recordAttempt) {
+    try {
+      await input.recordAttempt(attemptNote(handle, [...baseline]));
+    } catch (error) {
+      throw PipelineError.retryable(
+        'attempt_not_recorded',
+        `What the profile held before this post could not be stored, so a recovery could not tell the post from an older one. Nothing was sent: ${(error as Error).message}`,
+      );
+    }
+  }
 
   await goto(page, THREADS_URLS.home);
   const opened = await openComposer(page, 10_000);
@@ -351,19 +432,11 @@ export async function publishOnPage(page: Page, input: PublishInput): Promise<Ac
     composerClosed = await composerLetGo(opened.editor, 1_000).catch(() => false);
   }
 
-  const handle = me[0];
-  if (!handle) {
-    return unconfirmed('Post submitted. This account has no handle recorded, so it could not be confirmed.', {
-      composerClosed,
-      ...(submitError ? { submitError } : {}),
-    });
-  }
-
   let readBack: OwnPost | null = null;
   try {
     await goto(page, profileUrl(handle));
     const broke = looksLikeThreadsBroke(await readText(page));
-    readBack = await findOwnPost(page, text, me, input.readBack);
+    readBack = await findOwnPost(page, text, me, input.readBack, baseline);
     if (!readBack && broke) {
       await returnToIdle(page);
       return unconfirmed('Post submitted, but Threads showed an error where the profile should be, so it could not be confirmed.', {
@@ -392,21 +465,35 @@ export async function publishOnPage(page: Page, input: PublishInput): Promise<Ac
     return unconfirmed(how, { composerClosed, ...(submitError ? { submitError } : {}) });
   }
 
+  // A new post, but not the whole of the draft. Something went out and it is
+  // public, so it must never be sent again; it is not the post that was
+  // approved, so it is not recorded as done. The owner is told, with its code.
+  if (!readBack.exact) {
+    return unconfirmed(
+      `A new post (${readBack.code}) appeared on the profile carrying only part of this text, so it was not marked as posted.`,
+      {
+        composerClosed,
+        draftExact: false,
+        postCode: readBack.code,
+        postUrl: readBack.url,
+        ...(submitError ? { submitError } : {}),
+      },
+    );
+  }
+
   return {
     status: 'EXECUTED' as const,
     remoteActionId: readBack.code,
     remoteActionUrl: readBack.url,
     verification: {
       ...verification,
-      detail:
-        `Post confirmed on the profile as ${readBack.code}.` +
-        (readBack.exact ? '' : ' What was published does not carry the whole draft.'),
+      detail: `Post confirmed on the profile as ${readBack.code}.`,
       evidence: {
         ...verification.evidence,
         readBackConfirmed: true,
         composerClosed,
         postCode: readBack.code,
-        draftExact: readBack.exact,
+        draftExact: true,
         ...(submitError ? { submitError } : {}),
       },
     },

@@ -15,10 +15,10 @@ import type {
   VerificationResult,
 } from '../contract';
 import { observeAuthPage } from './auth';
-import { THREADS_POST_MAX_CHARS, findOwnPost, publishOnPage, readBackVerdict } from './composer';
+import { THREADS_POST_MAX_CHARS, lookForPriorAttempt, publishOnPage } from './composer';
 import { goto, isAuthenticated, selfHandles, withSession } from './page';
+import { baselineFrom } from './attempt';
 import { THREADS_URLS } from './selectors';
-import { profileUrl } from './targets';
 
 export { observeAuthPage } from './auth';
 export { CHALLENGE_SIGNALS as THREADS_CHALLENGE_SIGNALS, SEL as THREADS_SEL } from './selectors';
@@ -201,10 +201,22 @@ export const threadsAdapter: ChannelAdapter = {
       return { done: false, remoteActionId: null, remoteActionUrl: null, detail: refusalFor(request.type), conclusive: false };
     }
     const me = selfHandles(ctx);
-    return withSession(ctx, 'ACTION', async ({ page }) => {
-      await goto(page, me[0] ? profileUrl(me[0]) : THREADS_URLS.home);
-      return readBackVerdict(await findOwnPost(page, request.text, me));
-    });
+    // What the profile held before the attempt. Without it nothing on the profile
+    // can be told apart from an older post that opens the same way, so there is
+    // nothing to look for: the answer is "unknown", held for the owner and never
+    // a reason to send again. Not opening a browser to say so is deliberate.
+    const baseline = me[0] ? baselineFrom(request.attemptNote, me[0]) : null;
+    if (!me[0] || !baseline) {
+      return {
+        done: false,
+        remoteActionId: null,
+        remoteActionUrl: null,
+        detail:
+          'There is no record of what the profile held before this attempt, so a post on it cannot be told apart from an older one with the same words. It was not sent again.',
+        conclusive: false,
+      };
+    }
+    return withSession(ctx, 'ACTION', async ({ page }) => lookForPriorAttempt(page, { text: request.text, me, baseline }));
   },
 
   async executeAction(ctx: ChannelContext, request: ActionRequest): Promise<ActionResult> {
@@ -249,7 +261,14 @@ export const threadsAdapter: ChannelAdapter = {
       return { status: 'DRY_RUN', remoteActionId: null, remoteActionUrl: null, verification };
     }
     const me = selfHandles(ctx);
-    return withSession(ctx, 'ACTION', async ({ page }) => publishOnPage(page, { text: request.text, me, verification }));
+    return withSession(ctx, 'ACTION', async ({ page }) =>
+      publishOnPage(page, {
+        text: request.text,
+        me,
+        verification,
+        ...(request.recordAttempt ? { recordAttempt: request.recordAttempt } : {}),
+      }),
+    );
   },
 
   async captureDiagnostics(ctx: ChannelContext, reason: string): Promise<DiagnosticCapture | null> {
