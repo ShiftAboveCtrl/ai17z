@@ -1,0 +1,23 @@
+<!doctype html>
+<!--
+  INVENTED CONTENT, RECONSTRUCTED MARKUP. Not captured from a live page.
+
+  A security-code screen that also carries an input box and a username field,
+  which is the shape that matters: several challenge screens look like a form,
+  and reading one as a form is how an automated flow types into a security
+  prompt. The observation must rank this above the login form.
+-->
+<html lang="en">
+<head><meta charset="utf-8"><title>Enter the security code</title></head>
+<body>
+<main>
+  <h1>Enter the 6-digit code we sent</h1>
+  <p>We sent a code to the email on this account. Enter it to confirm it's you.</p>
+  <form>
+    <input name="username" autocomplete="username" type="hidden" value="someone_test">
+    <input name="verificationCode" autocomplete="one-time-code" inputmode="numeric">
+    <div role="button">Confirm</div>
+  </form>
+</main>
+</body>
+</html>

@@ -1,0 +1,57 @@
+<!doctype html>
+<!--
+  INVENTED CONTENT, RECONSTRUCTED MARKUP. Not captured from a live page.
+
+  Live verification against a signed-in Threads account has NOT been possible,
+  so this is what the adapter's author believes a profile page looks like, and
+  the test that reads it proves the adapter's logic against that belief and
+  nothing more. What is firm: a post's link is /@author/post/<code>. What is a
+  guess: everything else, including the attribute names and the nesting. The
+  reader deliberately does not depend on the guesses (it climbs from the post
+  link), which is what the last post below checks by being wrapped differently.
+
+  Handles are placeholders (someone_test, other_person) and no text belongs to a
+  real person.
+-->
+<html lang="en">
+<head><meta charset="utf-8"><title>someone_test (@someone_test) on Threads</title></head>
+<body>
+<nav>
+  <a href="/" style="display:block;width:40px;height:40px"><svg aria-label="Home" width="24" height="24"></svg></a>
+  <a href="/@someone_test" style="display:block;width:40px;height:40px"><svg aria-label="Profile" width="24" height="24"></svg></a>
+</nav>
+<main>
+  <header>
+    <h1>someone_test</h1>
+    <p>Bio: a kiln, a notebook, and the phrase quarterly report summary in the bio that must never count as a post.</p>
+  </header>
+  <div id="timeline">
+    <!--NEW_POSTS-->
+    <div data-pressable-container="true">
+      <div>
+        <a href="/@someone_test"><img alt="someone_test profile picture" width="1" height="1"></a>
+        <a href="/@someone_test">someone_test</a>
+        <a href="/@someone_test/post/C8aBcD3eFgH?xmt=abc"><time datetime="2026-11-30T10:00:00.000Z">2h</time></a>
+      </div>
+      <div><span dir="auto"><span>Notes from the bench: the kiln finally holds temperature.</span></span></div>
+      <div role="group"><div role="button"><svg aria-label="Like" width="1" height="1"></svg></div><span>12</span></div>
+    </div>
+    <div data-pressable-container="true">
+      <div>
+        <a href="/@other_person">other_person</a>
+        <a href="/@other_person/post/Zx9YwVuTsRq"><time datetime="2026-11-30T09:00:00.000Z">3h</time></a>
+      </div>
+      <div><span dir="auto"><span>Somebody else wrote this and it was reposted here.</span></span></div>
+    </div>
+    <section>
+      <article>
+        <div>
+          <a href="https://www.threads.com/@someone_test/post/D1xYzAbCdEf"><time datetime="2026-11-29T18:30:00.000Z">1d</time></a>
+        </div>
+        <p>Second post, wrapped in different elements on purpose: glaze test number four came out matte.</p>
+      </article>
+    </section>
+  </div>
+</main>
+</body>
+</html>

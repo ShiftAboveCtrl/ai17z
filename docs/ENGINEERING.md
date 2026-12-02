@@ -468,6 +468,37 @@ because the API owns no browsers and cannot ask. Anything older than 90 seconds
 is treated as "no browser running" whatever the snapshot says. See
 `docs/architecture/X_RUNTIME.md`.
 
+## A second browser network: Threads
+
+Threads runs through the same signed-in Chrome as X, from `packages/channels/src/threads/`,
+and **nothing downstream of its adapter knows it is not X.** Where the engine used
+to ask `channel === 'x'` it asks the network's profile
+(`THREADS_NETWORK_PROFILE`), and the browser kit holds everything the two share.
+A network is a profile, an adapter folder and, when it is a new channel name, a
+migration that widens `accounts.channel`. See `docs/architecture/THREADS.md`.
+
+- **The sign-in page is the profile's `signInUrl`.** It was one string in the
+  task runner, which would have sent a Threads owner to X's login.
+- **What an agent attempts when nobody said is the adapter's own capabilities**
+  (`defaultActionTypeFor`). A channel that cannot reply links as one that posts;
+  defaulting every link to `REPLY` granted a permission that could never be used
+  and attempted a reply the adapter had to refuse. Do not send a default from the
+  screens.
+- **An adapter that cannot do something refuses it in a sentence**, before it
+  opens a browser, and says nothing was sent. It never returns an empty read or a
+  success it did not earn.
+- **A stored password is typed only where the form was seen.** Meta's login has
+  both fields on one screen and the kit's credential loop was written for two
+  steps, so Threads has no `signInWithCredentials`. A challenge is still ranked
+  above any form, and nothing answers one.
+- **A selector nobody has seen live says so.** Everything in
+  `threads/selectors.ts` is marked unverified until it has been compared with a
+  signed-in page, and the fixtures that exercise it say they are reconstructions.
+  Finding a post stands on its address, `/@author/post/<code>`, and on no class
+  name.
+- **Read pacing for a network nobody has measured starts well under X's**, and a
+  test fails if a floor is lowered.
+
 ## Nested mentions and conversation context
 
 Target identity and semantic context are separate problems, and conflating them

@@ -1,0 +1,60 @@
+<!doctype html>
+<!--
+  INVENTED CONTENT, RECONSTRUCTED MARKUP. Not captured from a live page.
+
+  Live verification against a signed-in Threads account has NOT been possible.
+  This is a stand-in for the signed-in home page: a navigation with Home,
+  Create and Profile controls, and a Create control that opens a dialog holding
+  a contenteditable textbox and a Post button, which is the arrangement the
+  adapter's selectors assume. It exists so the adapter's own logic (focus, type,
+  prove the draft, submit, read back) runs against a page that behaves, and is
+  not evidence that Threads looks like this.
+
+  The page talks to /__submit, which the test's simulator answers; nothing here
+  leaves the machine.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Threads</title>
+<style>
+  [role="dialog"] { position: fixed; inset: 10% 20%; background: #fff; border: 1px solid #888; padding: 12px; }
+  [role="textbox"] { min-height: 80px; border: 1px solid #ccc; }
+  [role="button"], a { cursor: pointer; }
+  #create, #post { display: inline-block; min-width: 40px; min-height: 24px; }
+</style>
+</head>
+<body>
+<nav>
+  <a href="/" style="display:block;width:40px;height:40px"><svg aria-label="Home" width="24" height="24"></svg></a>
+  <div role="button" tabindex="0" id="create"><svg aria-label="Create" width="24" height="24"></svg></div>
+  <a href="/@someone_test" style="display:block;width:40px;height:40px"><svg aria-label="Profile" width="24" height="24"></svg></a>
+</nav>
+<main>
+  <p>For you</p>
+  <div><a href="/@other_person/post/Zx9YwVuTsRq"><time datetime="2026-11-30T09:00:00.000Z">3h</time></a> Somebody else wrote this.</div>
+</main>
+<script>
+  document.getElementById('create').addEventListener('click', () => {
+    if (document.querySelector('[role="dialog"]')) return;
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    dialog.innerHTML =
+      '<div>New thread</div>' +
+      '<div contenteditable="true" role="textbox" data-lexical-editor="true" aria-placeholder="What\'s new?"></div>' +
+      '<div role="button" id="post" aria-disabled="true">Post</div>';
+    document.body.appendChild(dialog);
+    const editor = dialog.querySelector('[role="textbox"]');
+    const post = dialog.querySelector('#post');
+    editor.addEventListener('input', () => {
+      post.setAttribute('aria-disabled', editor.innerText.trim() ? 'false' : 'true');
+    });
+    post.addEventListener('click', async () => {
+      if (post.getAttribute('aria-disabled') === 'true') return;
+      const answer = await fetch('/__submit', { method: 'POST', body: editor.innerText }).then((r) => r.json());
+      if (answer.close) dialog.remove();
+    });
+  });
+</script>
+</body>
+</html>

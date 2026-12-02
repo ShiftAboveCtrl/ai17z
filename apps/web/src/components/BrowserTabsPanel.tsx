@@ -1,4 +1,4 @@
-import type { BrowserTabStatus } from '@xbam/shared/contracts';
+import { getNetworkProfile, type BrowserTabStatus } from '@xbam/shared/contracts';
 import { usePolling, useResource } from '@app/lib/hooks';
 import { timeAgo } from '@app/lib/format';
 import { StatusDot } from './ui';
@@ -33,11 +33,14 @@ interface SessionPayload {
   } | null;
 }
 
-export function BrowserTabsPanel({ accountId }: { accountId: string }) {
+export function BrowserTabsPanel({ accountId, channel }: { accountId: string; channel?: string }) {
   const session = useResource<SessionPayload>(`/api/accounts/${accountId}/session`, [accountId]);
   usePolling(() => session.reload(), 10_000, true);
 
-  const tabs = session.data?.session?.tabs ?? [];
+  // Only the tabs this network keeps. A network with one tab role has no
+  // monitors, and listing three that can never open reads as three faults.
+  const kept = getNetworkProfile(channel)?.browser?.tabs.roles;
+  const tabs = (session.data?.session?.tabs ?? []).filter((tab) => !kept || kept.includes(tab.role));
   const updatedAt = session.data?.session?.tabsUpdatedAt ?? null;
   if (tabs.length === 0) return null;
 

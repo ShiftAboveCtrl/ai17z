@@ -1,5 +1,5 @@
 import type { AccountHealth } from '@xbam/database';
-import type { AccountStatus, CapacityClass, CapacityThresholds } from '@xbam/shared/contracts';
+import { getNetworkProfile, type AccountStatus, type CapacityClass, type CapacityThresholds } from '@xbam/shared/contracts';
 
 /**
  * How the runtime is coping, which is not whether the session is signed in.
@@ -28,7 +28,9 @@ import type { AccountStatus, CapacityClass, CapacityThresholds } from '@xbam/sha
  * goes looking for a problem on a service the account is not on.
  */
 export function platformName(channel?: string | null): string {
-  return channel === 'bluesky' ? 'Bluesky' : 'X';
+  // The profile's own name, so a third network is never called X. A channel
+  // with no profile keeps the answer every channel but Bluesky always got.
+  return getNetworkProfile(channel)?.displayName ?? 'X';
 }
 
 /** What the runtime has been seeing lately, all of it already recorded. */

@@ -2,7 +2,7 @@ import { EvidenceCardControl } from '../components/EvidenceCardControl';
 import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowLeft, ArrowRight, Check, Sparkles } from 'lucide-react';
-import { EASY_SETUP_PROVIDERS, EASY_STYLE_PRESETS, PROVIDER_CATALOGUE, providerLabel } from '@xbam/shared/contracts';
+import { EASY_SETUP_PROVIDERS, EASY_STYLE_PRESETS, PROVIDER_CATALOGUE, getNetworkProfile, providerLabel } from '@xbam/shared/contracts';
 import type { Blocker, PreflightResult } from '@xbam/shared/contracts';
 import type { EasySetup as EasySetupType, EasyAudience, EasyStylePreset } from '@xbam/shared/contracts';
 import { ApiError, post, put } from '@app/lib/api';
@@ -982,7 +982,8 @@ function ConnectX({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Which network is being connected, until an account exists and says for itself.
-  const [network, setNetwork] = useState<'x' | 'bluesky'>('x');
+  const [network, setNetwork] = useState<EasyNetwork>('x');
+  const networkName = getNetworkProfile(network)?.displayName ?? network;
   const account = useResource<{ account: AccountRow }>(accountId ? `/api/accounts/${accountId}/session` : null, [
     accountId,
   ]);
@@ -994,7 +995,8 @@ function ConnectX({
   usePolling(() => account.reload(), 2_000, Boolean(accountId) && !settled);
 
   const connect = async () => {
-    if (!agentId) return;
+    // Bluesky is connected by its own form above; this is the browser sign-in.
+    if (!agentId || network === 'bluesky') return;
     setBusy(true);
     setError(null);
     try {
@@ -1007,7 +1009,7 @@ function ConnectX({
         monitors had every REPLY they found dropped at ingest.
       */
       const created = await connectAccount(agentId, {
-        channel: 'x',
+        channel: network,
         handle: clean,
         displayName: clean,
       });
@@ -1019,7 +1021,7 @@ function ConnectX({
         await post(`/api/accounts/${created.id}/session/tasks`, { kind: 'OPEN_AUTH' });
       }
     } catch (e) {
-      setError(e instanceof ApiError ? e.message : 'X could not be connected.');
+      setError(e instanceof ApiError ? e.message : `${networkName} could not be connected.`);
     } finally {
       setBusy(false);
     }
@@ -1088,7 +1090,7 @@ function ConnectX({
         AI17Z opens a real Chrome window with a profile kept for this account. You sign in once, by hand; it is
         remembered after that.
       </p>
-      <Field label="Which account?" htmlFor="handle" hint="The X username it will post from, without the @.">
+      <Field label="Which account?" htmlFor="handle" hint={`The ${networkName} username it will post from, without the @.`}>
         <input
           id="handle"
           className="field"
@@ -1104,19 +1106,22 @@ function ConnectX({
         disabled={busy || !handle.trim() || !agentId}
       >
         {busy ? <Spinner /> : null}
-        Connect X
+        Connect {networkName}
       </button>
       <p className="text-[12px] text-bone-faint">You can skip this and connect an account later from the agent page.</p>
-      {error && <ErrorPanel title="X could not be connected." detail={error} />}
+      {error && <ErrorPanel title={`${networkName} could not be connected.`} detail={error} />}
     </div>
   );
 }
 
-/** X or Bluesky. Two buttons, because it is the only thing this step asks before the account itself. */
-function NetworkChoice({ network, onChange }: { network: 'x' | 'bluesky'; onChange: (value: 'x' | 'bluesky') => void }) {
+/** The networks the connect step offers. */
+type EasyNetwork = 'x' | 'threads' | 'bluesky';
+
+/** Which network. One button each, because it is the only thing this step asks before the account itself. */
+function NetworkChoice({ network, onChange }: { network: EasyNetwork; onChange: (value: EasyNetwork) => void }) {
   return (
-    <div className="grid grid-cols-2 gap-2" role="group" aria-label="Which network">
-      {(['x', 'bluesky'] as const).map((option) => (
+    <div className="grid grid-cols-3 gap-2" role="group" aria-label="Which network">
+      {(['x', 'threads', 'bluesky'] as const).map((option) => (
         <button
           key={option}
           type="button"
@@ -1124,9 +1129,9 @@ function NetworkChoice({ network, onChange }: { network: 'x' | 'bluesky'; onChan
           onClick={() => onChange(option)}
           className={`rounded-lg border px-3.5 py-3 text-left text-sm transition-colors ${network === option ? 'border-signal-calm/60 bg-signal-calm/[0.07] text-bone' : 'border-ink-line text-bone-dim hover:border-bone-faint'}`}
         >
-          <span className="block">{option === 'x' ? 'X' : 'Bluesky'}</span>
+          <span className="block">{getNetworkProfile(option)?.displayName ?? option}</span>
           <span className="mt-1 block text-[11px] text-bone-faint">
-            {option === 'x' ? 'You sign in once, in Chrome' : 'An app password, no browser'}
+            {option === 'bluesky' ? 'An app password, no browser' : 'You sign in once, in Chrome'}
           </span>
         </button>
       ))}

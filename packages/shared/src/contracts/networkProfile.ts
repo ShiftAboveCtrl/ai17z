@@ -1,5 +1,6 @@
 import type { ChannelId } from './enums';
 import type { RadarSourceKind } from './radar';
+import { THREADS_READ_PACING } from './threadsPacing';
 import { X_READ_PACING, type XReadPace } from './xPacing';
 
 /**
@@ -70,6 +71,12 @@ export interface NetworkProfile {
   browser: {
     /** Where a freshly started Chrome is sent. */
     startUrl: string;
+    /**
+     * The page "Open sign-in" lands on, where a person signs in by hand. It was
+     * one string in the worker's task runner, which is how a second network's
+     * owner would have been sent to X's login page.
+     */
+    signInUrl: string;
     /** Where an idle action tab is parked between jobs. */
     homeUrl: string;
     tabs: NetworkTabPatterns;
@@ -154,6 +161,7 @@ export const X_NETWORK_PROFILE: NetworkProfile = {
   surfaces: { reply: 'INLINE_OR_DIALOG', directMessages: true, search: true },
   browser: {
     startUrl: 'https://x.com/home',
+    signInUrl: 'https://x.com/login',
     homeUrl: 'https://x.com/home',
     tabs: {
       roles: NETWORK_TAB_ROLES,
@@ -198,9 +206,58 @@ export const BLUESKY_NETWORK_PROFILE: NetworkProfile = {
   features: { spendsReadBudget: true, accountReads: false, capabilityTools: false, studioCounts: false },
 };
 
+/**
+ * Threads, Meta's text network, driven through the signed-in Chrome like X.
+ *
+ * Written without a signed-in Threads account to look at, so everything here
+ * that describes a live page is the best available reading and is stated as
+ * such in `packages/channels/src/threads/selectors.ts`. What is firm: the text
+ * limit, and that the web app lives on threads.com.
+ *
+ * `surfaces` and `features` describe what AI17Z can drive on it today, not what
+ * the network has. Threads has replies, search, notifications and messages;
+ * this build publishes one original text post and reads it back, so those are
+ * all off, and turning one on is a change here with an adapter behind it.
+ *
+ * One tab role. The other three exist for readers that keep a monitor open
+ * beside the action tab, and there is no monitor.
+ */
+export const THREADS_NETWORK_PROFILE: NetworkProfile = {
+  channel: 'threads',
+  displayName: 'Threads',
+  engine: 'browser',
+  text: { postMaxChars: 500, replyMaxChars: 500, dmMaxChars: null },
+  media: { postRequiresMedia: false },
+  surfaces: { reply: 'INLINE_OR_DIALOG', directMessages: false, search: false },
+  browser: {
+    startUrl: 'https://www.threads.com/',
+    signInUrl: 'https://www.threads.com/login',
+    homeUrl: 'https://www.threads.com/',
+    tabs: {
+      roles: ['ACTION'],
+      looksLike: {},
+      // The host, anchored: a page on another site that merely mentions Threads
+      // in its path is not one of this network's and must not be adopted.
+      onNetwork: /^https?:\/\/([a-z0-9-]+\.)*threads\.(com|net)([/:?#]|$)/i,
+    },
+  },
+  urls: {
+    profile: (handle) => `https://www.threads.com/@${handle}`,
+    // A post's address carries its author as well as its code, so one without an author cannot be built.
+    post: (id, authorHandle) => (authorHandle ? `https://www.threads.com/@${authorHandle}/post/${id}` : null),
+  },
+  // Posts are addressed by an alphanumeric code and a bare one cannot be told
+  // from a word, and nothing reads a post back from a pasted link yet.
+  postIdPattern: null,
+  refusedCaptureHosts: ['threads.com', 'threads.net'],
+  pacing: { read: THREADS_READ_PACING, defaultRadar: [] },
+  features: { spendsReadBudget: false, accountReads: false, capabilityTools: false, studioCounts: false },
+};
+
 const PROFILES = new Map<string, NetworkProfile>([
   [X_NETWORK_PROFILE.channel, X_NETWORK_PROFILE],
   [BLUESKY_NETWORK_PROFILE.channel, BLUESKY_NETWORK_PROFILE],
+  [THREADS_NETWORK_PROFILE.channel, THREADS_NETWORK_PROFILE],
 ]);
 
 /**

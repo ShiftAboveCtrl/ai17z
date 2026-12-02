@@ -10,6 +10,7 @@ import {
 } from '@xbam/database';
 import { getChannelAdapter } from '@xbam/channels';
 import {
+  browserProfileFor,
   captureScreenshot,
   closeSession,
   resolveProfileDir,
@@ -250,7 +251,9 @@ export class BrowserTaskRunner {
 
         const session = await leaseSession({ accountId: account.id, engine, mode, profileDir, cdpUrl: ctx.session?.cdpUrl ?? null, channel, network: account.channel, headless: false });
         try {
-          await session.page.goto('https://x.com/login', { waitUntil: 'domcontentloaded', timeout: 45_000 });
+          // The network's own sign-in page. An account whose channel has no
+          // profile gets X's, which is where every session went before profiles.
+          await session.page.goto(browserProfileFor(account.channel).signInUrl, { waitUntil: 'domcontentloaded', timeout: 45_000 });
         } finally {
           await session.release();
         }

@@ -93,6 +93,14 @@ the same cadence and the same read budget as X; replies quote the parent and roo
 by URI and CID. See [BLUESKY.md](BLUESKY.md) for the full account, including what
 is not finished.
 
+## Threads
+
+Through the signed-in Chrome window, like X, from `packages/channels/src/threads/`.
+It publishes one original text post and reads it back off the account's profile;
+replies, mentions, notifications, search and messages say they are not supported.
+Written without a live account to check against. See [THREADS.md](THREADS.md) for
+what is supported, how it differs from X, and what has not been verified.
+
 ## Not implemented
 
 Discord, Slack, email, and generic HTTP webhooks appear in the channel enum and

@@ -1,4 +1,4 @@
-import { describeSignIn, isBrowserNetwork, type Blocker } from '@xbam/shared/contracts';
+import { describeSignIn, getNetworkProfile, isBrowserNetwork, type Blocker } from '@xbam/shared/contracts';
 import { noBrowserWorker, noWorkerRunning } from '@xbam/shared';
 import {
   accountCredentials,
@@ -78,7 +78,7 @@ export async function startPreflight(agentId: string): Promise<Blocker[]> {
   if (enabledLinks.length === 0) {
     blockers.push({
       what: 'No account is connected, so there is nothing for it to read.',
-      fix: 'Connect an X or Bluesky account.',
+      fix: 'Connect an account on X, Threads or Bluesky.',
       where: 'account',
     });
   }
@@ -95,7 +95,7 @@ export async function startPreflight(agentId: string): Promise<Blocker[]> {
       blockers.push({
         what:
           account.status === 'NEEDS_AUTH' || account.status === 'SESSION_EXPIRED'
-            ? `The ${account.channel.toUpperCase()} session for @${account.handle} has expired.`
+            ? `The ${getNetworkProfile(account.channel)?.displayName ?? account.channel.toUpperCase()} session for @${account.handle} has expired.`
             : `@${account.handle} is not connected (${account.status.toLowerCase().replace(/_/g, ' ')}).`,
         fix: account.channel === 'telegram' ? 'Reconnect the Telegram bot with a working token.'
           : account.channel === 'farcaster' ? 'Reconnect with an authorized Farcaster app signer.' : 'Sign in again.',

@@ -1,0 +1,128 @@
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { chromium, type Browser, type BrowserContext, type Page, type Route } from 'playwright';
+
+/**
+ * A stand-in for the Threads web app, served to a real Chromium page.
+ *
+ * Every request the page makes is answered here, so nothing reaches threads.com
+ * or any other host, and a request to anywhere else is refused and recorded
+ * (`escaped`) so a test can say that nothing left the machine. It is a
+ * simulator of the **adapter's belief** about how Threads behaves, built from
+ * the saved pages in `tests/fixtures/threads`; it is not evidence about the
+ * real site, and live verification against a signed-in account has not been
+ * possible.
+ *
+ * What a submit does is the scenario, because the adapter's whole discipline is
+ * about what it believes when the page and the profile disagree.
+ */
+
+export const ME = 'someone_test';
+export const CODE_MINE = 'C8aBcD3eFgH';
+
+const fixture = (name: string): string =>
+  readFileSync(fileURLToPath(new URL(`../fixtures/threads/${name}`, import.meta.url)), 'utf8');
+
+/** What pressing Post does. */
+export type Submit =
+  /** The post is accepted, shows on the profile, and the composer closes. */
+  | 'accepted'
+  /** Accepted and live, but the composer is left open: ambiguous from the page alone. */
+  | 'accepted_composer_open'
+  /** Not accepted, and the composer is left open: the ordinary refusal. */
+  | 'refused_composer_open'
+  /** The composer closes and the post never appears. */
+  | 'vanished'
+  /** Accepted, but the profile only draws it from its second load on: a lagging profile. */
+  | 'accepted_late';
+
+interface Posted {
+  code: string;
+  text: string;
+  /** The profile load from which this post is drawn. */
+  visibleFromLoad: number;
+}
+
+export class FakeThreads {
+  readonly escaped: string[] = [];
+  readonly submissions: string[] = [];
+  readonly posts: Posted[] = [];
+  profileLoads = 0;
+  signedIn = true;
+  /** When false the home page has no Create control at all. */
+  composerPresent = true;
+  submit: Submit = 'accepted';
+  private serial = 0;
+
+  private constructor(readonly browser: Browser, readonly context: BrowserContext) {}
+
+  static async start(): Promise<FakeThreads> {
+    const browser = await chromium.launch({ headless: true });
+    const context = await browser.newContext();
+    const fake = new FakeThreads(browser, context);
+    await context.route(/.*/, (route) => fake.answer(route));
+    return fake;
+  }
+
+  async page(): Promise<Page> {
+    return this.context.newPage();
+  }
+
+  async stop(): Promise<void> {
+    await this.context.close();
+    await this.browser.close();
+  }
+
+  private async answer(route: Route): Promise<void> {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (!/(^|\.)threads\.com$/.test(url.hostname)) {
+      this.escaped.push(request.url());
+      await route.abort();
+      return;
+    }
+    const html = (body: string) => route.fulfill({ status: 200, contentType: 'text/html; charset=utf-8', body });
+
+    if (url.pathname === '/__submit' && request.method() === 'POST') {
+      const text = request.postData() ?? '';
+      this.submissions.push(text);
+      const code = `Fake${(this.serial += 1).toString().padStart(7, '0')}`;
+      const live = this.submit !== 'refused_composer_open' && this.submit !== 'vanished';
+      if (live) {
+        this.posts.unshift({ code, text, visibleFromLoad: this.submit === 'accepted_late' ? 2 : 1 });
+      }
+      const close = this.submit === 'accepted' || this.submit === 'vanished' || this.submit === 'accepted_late';
+      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ close }) });
+      return;
+    }
+    if (url.pathname === '/@' + ME) {
+      this.profileLoads += 1;
+      const drawn = this.posts
+        .filter((post) => this.profileLoads >= post.visibleFromLoad)
+        .map(
+          (post) =>
+            `<div data-pressable-container="true"><div><a href="/@${ME}">${ME}</a>` +
+            `<a href="/@${ME}/post/${post.code}"><time datetime="2026-12-01T10:00:00.000Z">now</time></a></div>` +
+            `<div><span dir="auto"><span>${escapeHtml(post.text)}</span></span></div></div>`,
+        )
+        .join('\n');
+      await html(fixture('profile-with-posts.html').replace('<!--NEW_POSTS-->', drawn));
+      return;
+    }
+    if (url.pathname === '/') {
+      if (!this.signedIn) {
+        await html(fixture('login.html'));
+        return;
+      }
+      let page = fixture('home-signed-in.html');
+      if (!this.composerPresent) page = page.replace('aria-label="Create"', 'aria-label="Menu"');
+      await html(page);
+      return;
+    }
+    await route.fulfill({ status: 404, contentType: 'text/plain', body: 'not found' });
+  }
+}
+
+function escapeHtml(text: string): string {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}

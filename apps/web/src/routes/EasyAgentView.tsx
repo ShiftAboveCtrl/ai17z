@@ -192,7 +192,7 @@ export function EasyAgentView({ agent, onChanged }: { agent: AgentDetail; onChan
         <VoiceSection index={0} agentId={agent.agent.id} compact />
       </div>
 
-      {account && isBrowserNetwork(account.channel) && <BrowserTabsPanel accountId={account.accountId} />}
+      {account && isBrowserNetwork(account.channel) && <BrowserTabsPanel accountId={account.accountId} channel={account.channel} />}
 
       <RecentActivity agentId={agent.agent.id} handle={account?.handle ?? null} />
 
