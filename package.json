@@ -96,6 +96,7 @@
   "overrides": {
     "@farcaster/core": {
       "@faker-js/faker@^7.6.0": "file:packages/faker-compat"
-    }
+    },
+    "ws": "^8.23.1"
   }
 }
