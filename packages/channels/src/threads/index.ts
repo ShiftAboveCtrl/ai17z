@@ -14,6 +14,7 @@ import type {
   RadarPollRequest,
   VerificationResult,
 } from '../contract';
+import { markBeforeSubmit, submitBoundary } from '../browserKit/submitBoundary';
 import { observeAuthPage } from './auth';
 import { THREADS_POST_MAX_CHARS, lookForPriorAttempt, publishOnPage } from './composer';
 import { goto, isAuthenticated, selfHandles, withSession } from './page';
@@ -251,23 +252,34 @@ export const threadsAdapter: ChannelAdapter = {
       );
     }
 
-    const verification = await threadsAdapter.verifyAction(ctx, request);
+    // Verifying only looks: whatever it throws, nothing was submitted.
+    const verification = await threadsAdapter.verifyAction(ctx, request).catch((error: unknown) => {
+      throw markBeforeSubmit(error);
+    });
     if (!verification.verified) {
       // Refusing is the correct outcome: a post sent from a signed out or
       // wrongly signed in session is worse than a post that never goes out.
-      throw PipelineError.review('session_unverified', verification.detail, { signedInAs: verification.targetAuthorHandle });
+      throw markBeforeSubmit(
+        PipelineError.review('session_unverified', verification.detail, { signedInAs: verification.targetAuthorHandle }),
+      );
     }
     if (request.dryRun) {
       return { status: 'DRY_RUN', remoteActionId: null, remoteActionUrl: null, verification };
     }
     const me = selfHandles(ctx);
-    return withSession(ctx, 'ACTION', async ({ page }) =>
-      publishOnPage(page, {
-        text: request.text,
-        me,
-        verification,
-        ...(request.recordAttempt ? { recordAttempt: request.recordAttempt } : {}),
-      }),
+    // Covers leasing the tab as well as the page work, so a browser that would
+    // not open is as plainly "nothing was sent" as a composer that would not type.
+    const boundary = submitBoundary();
+    return boundary.guard(() =>
+      withSession(ctx, 'ACTION', async ({ page }) =>
+        publishOnPage(page, {
+          text: request.text,
+          me,
+          verification,
+          boundary,
+          ...(request.recordAttempt ? { recordAttempt: request.recordAttempt } : {}),
+        }),
+      ),
     );
   },
 

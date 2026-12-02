@@ -35,6 +35,7 @@ import {
 } from '@xbam/database';
 import { getChannelAdapter } from '@xbam/channels';
 import { approveJob, cancelJob, rejectJob } from './approvals';
+import { neverReachedAccount } from './devUpdateUnsent';
 import { forgetPostMedia, forgetUnattachedPostMedia, mediaRefsProblem, storePostMedia, type PostMediaRef } from './postMedia';
 import { validateOutput } from './validator';
 import {
@@ -585,6 +586,24 @@ export async function submitDevUpdate(project: DevUpdateProjectRow, raw: unknown
   // job is matching a retry, which a hash does as well.
   const requestKey = input.clientRequestId ? sha256Hex(`dev-update-request:${input.clientRequestId}`) : null;
 
+  /*
+    A failed update that provably never reached the account does not block the
+    same thing being sent again. The duplicate rules stay exactly as they were for
+    everything else: one that was published, held for review, or that nobody can
+    show never went out still refuses the repeat. Decided here, before the
+    transaction, because the proof reads other tables.
+  */
+  const releasable: string[] = [];
+  for (const blocker of await repo.failedBlockers({
+    projectId: project.id,
+    clientRequestId: requestKey,
+    factFingerprint: fact,
+    textFingerprint: textFingerprint(postText),
+    evidenceKeys: keys,
+  })) {
+    if (await neverReachedAccount(blocker)) releasable.push(blocker.id);
+  }
+
   const outcome = await withTransaction(async (tx): Promise<SubmitOutcome> => {
     // The mode is read under the lock, from the row as it is now. The project
     // the token resolved to was read before, and an owner switching back to
@@ -601,6 +620,11 @@ export async function submitDevUpdate(project: DevUpdateProjectRow, raw: unknown
         : current.mode === 'AUTO'
           ? `Needs the owner despite auto mode: ${reviews.join(' ')}`
           : 'Waiting for the owner to approve or reject it.';
+    // Failed updates that provably never reached the account stop blocking the
+    // same thing being sent again; see where `releasable` is decided.
+    for (const id of releasable) {
+      await repo.releaseFailedKeys(tx, id, 'Set aside because the sender submitted it again. This attempt never reached the account.');
+    }
     const duplicate = await repo.findDuplicate(tx, {
       projectId: project.id,
       clientRequestId: requestKey,

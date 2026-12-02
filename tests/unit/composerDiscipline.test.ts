@@ -108,6 +108,11 @@ function fakePage(editor: ReturnType<typeof fakeEditor>) {
         keys.push(key);
         // Select-all then Delete empties the editor, as in a real browser.
         if (key === 'Delete') editor.state.text = '';
+        if (key === 'Enter') editor.state.text += String.fromCharCode(10);
+      },
+      // A long draft is typed at its start and inserted after that.
+      async insertText(piece: string) {
+        editor.state.text += piece;
       },
     },
   };
@@ -253,8 +258,10 @@ describe('a long post, for an account that has long posts', () => {
     expect(editor.state.calls).toContain('focus');
     expect(editor.state.calls).not.toContain('click');
 
-    // One `type` call has one 30 second deadline, so a long draft is sent in
-    // pieces that are each far from it.
+    // One `type` call has one 30 second deadline, so what is typed is sent in
+    // pieces that are each far from it. Only the start is typed: past 1,500
+    // characters the rest is inserted, which is what makes the time independent
+    // of the length (tests/unit/composerInsert.test.ts holds the timing).
     const typed = editor.state.typed as Array<{ delay: number; timeout: number }>;
     expect(typed.length).toBeGreaterThan(1);
     for (const options of typed) expect(options.timeout).toBeLessThanOrEqual(15_000);

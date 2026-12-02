@@ -285,6 +285,25 @@ describe('publishing one post', () => {
     expect(error).toBeInstanceOf(PipelineError);
     expect(error).toMatchObject({ reason: 'composer_did_not_open', errorClass: 'RETRYABLE' });
     expect(fake.submissions).toEqual([]);
+    // Said to the executor in so many words: nothing was submitted, so a retry needs no look at the account.
+    expect((error as PipelineError).data).toMatchObject({ beforeSubmit: true });
+  }, 60_000);
+
+  it('marks a failure to store the attempt as ended before the submit, and a held post as not', async () => {
+    const stored = await publish('The attempt cannot be written down.', {
+      recordAttempt: async () => {
+        throw new Error('the database went away');
+      },
+    }).catch((e: unknown) => e);
+    expect(stored).toMatchObject({ reason: 'attempt_not_recorded' });
+    expect((stored as PipelineError).data).toMatchObject({ beforeSubmit: true });
+    expect(fake.submissions).toEqual([]);
+
+    // From Post onwards nothing is thrown, so nothing can be marked as unsent.
+    fake.submit = 'vanished';
+    const held = await publish('This one is submitted and then not found.');
+    expect(held.status).toBe('EXECUTED');
+    expect(held.verification.evidence).toMatchObject({ readBackConfirmed: false });
   }, 60_000);
 });
 

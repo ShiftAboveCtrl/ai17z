@@ -155,6 +155,10 @@ export { fingerprint } from './x/index';
 // whether a draft is complete before anything irreversible happens.
 export { readyForTyping, fillComposer, typingBudgetMs, typeIntoEditor, submitComposer, attachMedia, mediaSeenOnPost, ensureEngaged, requirePostButton, X_PLAIN_POST_CHARS } from './x/index';
 export type { EngagementOutcome } from './x/index';
+// How a long draft goes into a composer, and where an attempt stopped relative to its submit.
+// The executor reads the second to tell "nothing was sent" from "may have been sent".
+export { insertIntoEditor, TYPED_DRAFT_MAX_CHARS } from './browserKit/composerDriver';
+export { BEFORE_SUBMIT, endedBeforeSubmit, markBeforeSubmit, submitBoundary } from './browserKit/submitBoundary';
 export {
   normalizeTargetId,
   extractStatusId,

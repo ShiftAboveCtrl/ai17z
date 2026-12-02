@@ -23,7 +23,7 @@ import {
 } from '@xbam/database';
 import { applyWritePolicy } from '@xbam/memory';
 
-import { getChannelAdapter } from '@xbam/channels';
+import { endedBeforeSubmit, getChannelAdapter } from '@xbam/channels';
 
 import { recordExchange, topicsOfExchange } from '../relationship';
 import {
@@ -46,7 +46,7 @@ import {
 } from '../followUp';
 import { remoteActionsAllowed } from '../killSwitch';
 import { postConfirmed, postUnconfirmed } from '../notify';
-import { POST_OUTCOME_AMBIGUOUS, postHasReadBack, priorPostWasAmbiguous } from '../postReadBack';
+import { POST_OUTCOME_AMBIGUOUS, POST_OUTCOME_NOT_SENT, postHasReadBack, priorPostWasAmbiguous, priorPostWasNotSent } from '../postReadBack';
 import { describeMedia, mediaRefsOf, resolvePostMedia } from '../postMedia';
 import { decidedPostMedia, preparePostMedia } from '../postMediaDecision';
 import { recordPublished } from '../experimentRuns';
@@ -547,9 +547,20 @@ async function executePart(bundle: JobBundle, threadPart?: ThreadPart): Promise<
     Replies and likes keep the looser rule below, where a miss is cheaper.
   */
   const staleInFlightPost = (job.actionType === 'POST' || media.length > 0) && claim.retakenFromStale;
+  /*
+    An earlier attempt that provably ended before the adapter tried to submit has
+    nothing on the account to find: asking the remote would only turn "it never
+    left the machine" into "unknown", which is how a 5,409 character update that
+    never got past typing was failed for good on 2026-12-02. Only a row that was
+    FAILED with that marker and is being retaken as FAILED qualifies. One left
+    EXECUTING by a dead worker has no such proof (the marker may belong to the
+    attempt before it), and an ambiguous marker always wins.
+  */
+  const priorNeverSent =
+    priorPostWasNotSent(action.verification) && claim.retakenFromFailed === true && !claim.retakenFromStale && !priorAmbiguousPost;
   // The remote was already asked above, so the recovery check below does not ask twice.
   let remoteAsked = false;
-  if ((devUpdate || priorAmbiguousPost || staleInFlightPost) && !job.dryRun && (claim.retakenFromStale || claim.retakenFromFailed)) {
+  if ((devUpdate || priorAmbiguousPost || staleInFlightPost) && !priorNeverSent && !job.dryRun && (claim.retakenFromStale || claim.retakenFromFailed)) {
     remoteAsked = true;
     // What the earlier attempt actually sent, which is what might be on the
     // account. The job's text may have been edited since; looking for the new
@@ -622,7 +633,11 @@ async function executePart(bundle: JobBundle, threadPart?: ThreadPart): Promise<
       }
       const message =
         'An earlier attempt to post this development update may or may not have reached the account, and that could not be confirmed. It was not sent again. Check the account before resubmitting.';
-      await actionsRepo.completeAction(action.id, { status: 'FAILED', errorClass: 'PERMANENT', lastError: message });
+      // Whatever marker an earlier attempt left describes that attempt, not this
+      // one, and this one is unknown: it must not leave the row looking never-sent.
+      const unknown = { ...(action.verification ?? {}) } as Record<string, unknown>;
+      delete unknown.postOutcome;
+      await actionsRepo.completeAction(action.id, { status: 'FAILED', errorClass: 'PERMANENT', lastError: message, verification: unknown });
       throw PipelineError.permanent('dev_update_send_unknown', message);
     }
     // Proven absent: the row now describes the attempt about to be made.
@@ -965,10 +980,25 @@ async function executePart(bundle: JobBundle, threadPart?: ThreadPart): Promise<
       error instanceof PipelineError
         ? error
         : PipelineError.retryable('action_exception', (error as Error).message, {}, error);
+    /*
+      Where the attempt stopped, recorded for the next one. Marked only when the
+      adapter said it threw before its submit; anything else leaves the attempt
+      unknown, and a marker an earlier attempt left is removed here, because a
+      marker that outlives the attempt it described would let a later retry skip
+      the question this attempt makes necessary.
+    */
+    // An ambiguous marker is never replaced: it says an earlier attempt may be on
+    // the account, and a later attempt that never reached its submit does not
+    // change that.
+    const neverSent = endedBeforeSubmit(pipelineError) && !job.dryRun && !priorPostWasAmbiguous(action.verification);
+    const carried = { ...(action.verification ?? {}) } as Record<string, unknown>;
+    if (neverSent) carried.postOutcome = POST_OUTCOME_NOT_SENT;
+    else if (carried.postOutcome === POST_OUTCOME_NOT_SENT) delete carried.postOutcome;
     await actionsRepo.completeAction(action.id, {
       status: 'FAILED',
       errorClass: pipelineError.errorClass,
       lastError: pipelineError.message,
+      ...(neverSent || action.verification?.postOutcome === POST_OUTCOME_NOT_SENT ? { verification: carried } : {}),
     });
     await observability.emitTrace({
       jobId: job.id,
