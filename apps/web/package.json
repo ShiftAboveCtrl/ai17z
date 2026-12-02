@@ -9,14 +9,14 @@
     "preview": "vite preview --port 8080"
   },
   "dependencies": {
-    "@xbam/shared": "*",
     "@react-three/drei": "^9.117.3",
     "@react-three/fiber": "^8.17.10",
+    "@xbam/shared": "*",
     "framer-motion": "^11.15.0",
     "lucide-react": "^0.469.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^7.18.3",
+    "react-router-dom": "^7.18.7",
     "three": "^0.171.0",
     "zod": "^4.6.7"
   },
