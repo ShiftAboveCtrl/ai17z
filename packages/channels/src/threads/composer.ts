@@ -12,7 +12,7 @@ import {
 } from '../browserKit';
 import { SEL, THREADS_URLS } from './selectors';
 import { goto, readPosts, readText, settle, tryReadPosts } from './page';
-import { attemptNote, createdSince, type Attempt } from './attempt';
+import { attemptNote, timingOf, type Attempt } from './attempt';
 import { looksLikeThreadsBroke, profileUrl } from './targets';
 
 /**
@@ -78,6 +78,13 @@ export interface OwnPost {
   code: string;
   url: string | null;
   exact: boolean;
+  /** `new`: made at or after the attempt began. `near`: made just before it, which cannot be told from an older post. */
+  timing: 'new' | 'near';
+}
+
+/** The only thing that confirms: the whole draft, in a post whose own time is at or after the start. */
+export function isProof(post: OwnPost | null): boolean {
+  return post !== null && post.exact && post.timing === 'new';
 }
 
 /**
@@ -117,30 +124,35 @@ export async function findOwnPost(
   const whole = fingerprint(text);
 
   const scan = async (): Promise<OwnPost | null> => {
-    let partial: OwnPost | null = null;
+    let held: OwnPost | null = null;
     for (const post of await readPosts(page)) {
       if (!me.includes(post.authorHandle) || attempt.baseline.has(post.code)) continue;
-      // Positive evidence that it is new: its own time, at or after the start.
-      if (!createdSince(post.createdAt, attempt.startedAt)) continue;
+      // Its own time decides. No time, or one with no zone, is no evidence; a post
+      // made well before the start is plainly an older one and is ignored.
+      const timing = timingOf(post.createdAt, attempt.startedAt);
+      if (timing !== 'new' && timing !== 'near') continue;
       const seen = fingerprint(post.text);
       if (!seen.includes(needle)) continue;
-      if (seen.includes(whole)) return { code: post.code, url: post.url, exact: true };
-      partial ??= { code: post.code, url: post.url, exact: false };
+      const found: OwnPost = { code: post.code, url: post.url, exact: seen.includes(whole), timing };
+      if (isProof(found)) return found;
+      // Something that looks like this attempt's post and cannot be shown to be:
+      // kept to be reported, never to confirm.
+      held ??= found;
     }
-    return partial;
+    return held;
   };
 
   const first = await scan();
-  if (first?.exact) return first;
+  if (first && isProof(first)) return first;
 
-  // A partial match is looked past once more: the profile may still be drawing
-  // the end of a post, and the whole post is the only thing that confirms.
+  // Looked past once more: the profile may still be drawing, and only the whole
+  // draft in a post dated at or after the start confirms.
   let best = first;
-  for (let attempt = 0; attempt < pacing.reloads; attempt += 1) {
+  for (let look = 0; look < pacing.reloads; look += 1) {
     await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 }).catch(() => undefined);
-    await sleep(pacing.waitBeforeLookMs(attempt));
+    await sleep(pacing.waitBeforeLookMs(look));
     const found = await scan();
-    if (found?.exact) return found;
+    if (found && isProof(found)) return found;
     best ??= found;
   }
   return best;
@@ -149,14 +161,14 @@ export async function findOwnPost(
 /**
  * What a look at the profile for an earlier attempt can honestly say.
  *
- * Only the whole of the draft, in a post that was not there before, is proof
- * (`done`, `conclusive`). Not finding it never is, and neither is a post that
- * carries part of it: that one means something went out, so it is reported as
- * not done and not conclusive, which the runtime holds for the owner instead of
- * sending again.
+ * Only the whole of the draft, in a post whose own time is at or after the start
+ * of the attempt, is proof (`done`, `conclusive`). Not finding it never is. Neither
+ * is a post that carries part of the text, nor one made just before the attempt
+ * began: each is reported as not done and not conclusive, which the runtime holds
+ * for the owner instead of sending again.
  */
 export function readBackVerdict(found: OwnPost | null) {
-  if (found?.exact) {
+  if (found && isProof(found)) {
     return {
       done: true,
       remoteActionId: found.code,
@@ -169,11 +181,17 @@ export function readBackVerdict(found: OwnPost | null) {
     done: false,
     remoteActionId: null,
     remoteActionUrl: null,
-    detail: found
-      ? `A new post (${found.code}) carrying only part of this text appeared on the profile, so something was sent. It is not the post that was approved.`
-      : 'No new post matching this text was seen on the profile.',
+    detail: found ? describeHeld(found) : 'No new post matching this text was seen on the profile.',
     conclusive: false,
   };
+}
+
+/** Why a post that looks like this attempt's was not accepted as it, in a sentence. */
+export function describeHeld(found: OwnPost): string {
+  if (!found.exact) {
+    return `A new post (${found.code}) carrying only part of this text appeared on the profile, so something was sent. It is not the post that was approved.`;
+  }
+  return `A post (${found.code}) with this text was made just before this attempt began, so it cannot be shown to be this attempt's. It was not marked as posted and it was not sent again.`;
 }
 
 /**
@@ -475,20 +493,19 @@ export async function publishOnPage(page: Page, input: PublishInput): Promise<Ac
     return unconfirmed(how, { composerClosed, ...(submitError ? { submitError } : {}) });
   }
 
-  // A new post, but not the whole of the draft. Something went out and it is
-  // public, so it must never be sent again; it is not the post that was
-  // approved, so it is not recorded as done. The owner is told, with its code.
-  if (!readBack.exact) {
-    return unconfirmed(
-      `A new post (${readBack.code}) appeared on the profile carrying only part of this text, so it was not marked as posted.`,
-      {
-        composerClosed,
-        draftExact: false,
-        postCode: readBack.code,
-        postUrl: readBack.url,
-        ...(submitError ? { submitError } : {}),
-      },
-    );
+  // Looks like this attempt's post and cannot be shown to be: part of the draft,
+  // or the whole of it in a post made just before the attempt began. It is public,
+  // so it must never be sent again, and it is not shown to be the post that was
+  // approved, so it is not recorded as done. The owner is told, with its address.
+  if (!isProof(readBack)) {
+    return unconfirmed(describeHeld(readBack), {
+      composerClosed,
+      draftExact: readBack.exact,
+      postTiming: readBack.timing,
+      postCode: readBack.code,
+      postUrl: readBack.url,
+      ...(submitError ? { submitError } : {}),
+    });
   }
 
   return {

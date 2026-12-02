@@ -13,11 +13,19 @@
  * nothing about when a post was made.
  *
  * So a post counts only if the page itself says it was created at or after the
- * moment the attempt started (the `datetime` on the post's own time element),
- * measured against a clock this process wrote down before it typed anything. The
- * baseline of posts already seen stays as an extra filter, never as the proof. A
- * post with no readable time, or one made before the bound, is never success: it
- * is held for the owner and never a reason to send again.
+ * moment the attempt started (the `datetime` on the post's own time element, with
+ * an explicit zone), measured against a clock this process wrote down before it
+ * typed anything. The baseline of posts already seen stays as an extra filter,
+ * never as the proof. A post with no readable time, or one made before the bound,
+ * is never success: it is held for the owner and never a reason to send again.
+ *
+ * **No allowance is made for the two clocks disagreeing.** One was tried, and it
+ * let an identical post the owner made a minute before the attempt, which the
+ * first read of the profile had not drawn, stand in for an attempt that was
+ * refused. The clock cannot be told from the post being older, so a matching post
+ * made shortly before the start is *held with its address* instead: neither
+ * success nor a reason to send again. Holding is the safe direction if Threads'
+ * clock runs behind this machine's.
  *
  * The note is recorded **before** anything irreversible and kept with the
  * attempt by the runtime, so a worker that dies mid-post leaves it behind for
@@ -31,17 +39,15 @@ export const ATTEMPT_NOTE_KIND = 'threads.attempt_start';
 const MAX_CODES = 200;
 
 /**
- * How far before the recorded start a post's own time may fall and still count.
+ * How far before the recorded start a matching post is held instead of ignored.
  *
- * The two clocks are Threads' and this machine's, and a machine's can be a
- * little wrong. Two minutes is more than a synchronised clock drifts and well
- * under the gap between a post an account made earlier and one it is making now,
- * since an account that sent the same words inside the last two minutes would
- * have been stopped by the duplicate check before it got here. A post that old is
- * held, not confirmed, if it is the only match: that is the cost of being wrong
- * in the safe direction.
+ * A post made inside this window cannot be shown to be this attempt's, and cannot
+ * be shown not to be: it is held for the owner, never confirmed. Anything earlier
+ * than this is plainly an older post and is ignored. Two minutes is more than a
+ * synchronised clock is out by, so a post that is truly this attempt's, stamped by
+ * a clock that runs behind, is held and not lost.
  */
-export const CREATED_AFTER_SKEW_MS = 2 * 60_000;
+export const HELD_BEFORE_START_MS = 2 * 60_000;
 
 export interface Attempt {
   /** Own posts a read of the profile showed beforehand. An extra filter, never the proof. */
@@ -70,13 +76,35 @@ export function attemptFrom(note: Record<string, unknown> | null | undefined, ha
 }
 
 /**
- * Whether a post's own time says it was made when this attempt could have made it.
+ * An ISO 8601 date and time with an explicit zone: `Z`, or `+hh:mm` / `-hh:mm`.
  *
- * False for no time, a time that does not parse, and a time before the bound.
- * Only a readable time at or after the start, less the skew, is evidence.
+ * Without a zone `Date.parse` supplies the time zone of the process, so the same
+ * attribute reads as different instants on different machines, and a post made
+ * six hours ago in UTC can look current on a worker running in Chicago. A time
+ * that does not say what zone it is in is not evidence of when a post was made.
  */
-export function createdSince(createdAt: string | null | undefined, startedAt: number): boolean {
-  if (!createdAt) return false;
-  const made = Date.parse(createdAt);
-  return Number.isFinite(made) && made >= startedAt - CREATED_AFTER_SKEW_MS;
+const ZONED_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})$/i;
+
+/** The instant a post says it was created, or null when it does not say so unambiguously. */
+export function createdAtMs(createdAt: string | null | undefined): number | null {
+  if (!createdAt || !ZONED_ISO.test(createdAt.trim())) return null;
+  const made = Date.parse(createdAt.trim());
+  return Number.isFinite(made) ? made : null;
+}
+
+/**
+ * What a post's own time says about the attempt.
+ *
+ * - `new`: created at or after the start. The only thing that can confirm.
+ * - `near`: created inside the window just before it. Held, never confirmed.
+ * - `older`: created earlier. Plainly not this attempt's, and ignored.
+ * - `unknown`: no time, or one with no zone or that does not parse. Never confirms.
+ */
+export type Timing = 'new' | 'near' | 'older' | 'unknown';
+
+export function timingOf(createdAt: string | null | undefined, startedAt: number): Timing {
+  const made = createdAtMs(createdAt);
+  if (made === null || !Number.isFinite(startedAt)) return 'unknown';
+  if (made >= startedAt) return 'new';
+  return made >= startedAt - HELD_BEFORE_START_MS ? 'near' : 'older';
 }

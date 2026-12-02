@@ -97,18 +97,32 @@ without a session.
 
 **What counts as the post.** A post by this account that says the **whole**
 draft once punctuation, case and spacing are put aside, **and whose own time
-element says it was created at or after the attempt began** (less two minutes,
-for the difference between this machine's clock and Threads'). The time is the
-proof of newness. The posts noted beforehand are an extra filter and never the
-proof, because *absence from one read of the profile is not newness*: a profile
-that is still drawing, or that shows only the newest twenty posts, omits posts
-that exist, and an older post with the very same words that drew a moment later
-was once confirmed as the post this attempt made. So these are all *not*
-confirmation, and are held for the owner and never sent again:
+element says it was created at or after the moment the attempt began.** The time
+must carry an explicit zone (`Z`, or `+hh:mm` or `-hh:mm`). One without a zone
+is read as no time at all: `Date.parse` would guess the zone of the worker, and a
+post made six hours ago in UTC can look current on a machine in Chicago.
+
+There is **no allowance for the two clocks disagreeing.** One was tried, two
+minutes, and it let an identical post the owner made a minute before the attempt,
+which the first read of the profile had not drawn, stand in for an attempt that
+was refused. Nothing can tell that post from one made by this attempt and stamped
+by a clock that runs behind. So a full-text match made inside the two minutes
+before the start is **held for the owner with its address**: it is neither success
+nor a reason to send again, and anything earlier is plainly an older post and is
+ignored. **Holding is the safe direction if Threads' clock runs behind this
+machine's:** a post that was really this attempt's is held and not lost, and the
+cost is an owner looking at one post.
+
+The time is the proof of newness. The posts noted beforehand are an extra filter
+and never the proof, because *absence from one read of the profile is not
+newness*: a profile that is still drawing, or that shows only the newest twenty
+posts, omits posts that exist. These are all *not* confirmation, and are held for
+the owner and never sent again:
 
 - an older post that opens the same way, or has exactly the same words;
 - an older identical post that the first read of the profile did not draw;
-- a matching post with no readable time, or one timed before the attempt;
+- a matching post with no readable time, or whose time has no zone;
+- a matching post made just before the attempt began (the two minutes above);
 - a new post carrying only part of the draft. That one is public, so it is never
   sent again, and it is held with its address.
 

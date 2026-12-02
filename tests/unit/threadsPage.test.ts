@@ -3,7 +3,7 @@ import type { Page } from 'playwright';
 import { PipelineError } from '@xbam/shared';
 import type { ActionRequest, ChannelContext, VerificationResult } from '../../packages/channels/src/contract';
 import { observeAuthPage } from '../../packages/channels/src/threads/auth';
-import { attemptFrom, attemptNote, createdSince, type Attempt } from '../../packages/channels/src/threads/attempt';
+import { attemptFrom, attemptNote, createdAtMs, timingOf, type Attempt } from '../../packages/channels/src/threads/attempt';
 import {
   findOwnPost,
   lookForPriorAttempt,
@@ -50,6 +50,7 @@ beforeEach(async () => {
   fake.profileBroken = false;
   fake.omitTimes = false;
   fake.createdOffsetMs = 0;
+  fake.createdAtOverride = null;
   notes.length = 0;
   await page?.close();
   page = await fake.page();
@@ -135,7 +136,7 @@ describe('finding a post that is ours', () => {
   it('matches on author and text, and says whether it carries the whole draft', async () => {
     await profile();
     const found = await findOwnPost(page, 'Notes from the bench: the kiln finally holds temperature.', [ME], NO_RELOAD, NOTHING_BEFORE);
-    expect(found).toEqual({ code: CODE_MINE, url: `https://www.threads.com/@${ME}/post/${CODE_MINE}`, exact: true });
+    expect(found).toEqual({ code: CODE_MINE, url: `https://www.threads.com/@${ME}/post/${CODE_MINE}`, exact: true, timing: 'new' });
   });
 
   it('matches through punctuation, case and spacing, as a rendered mention would differ', async () => {
@@ -173,7 +174,7 @@ describe('finding a post that is ours', () => {
   });
 
   it('turns what it saw into the verdict recovery reads: proof only for the whole draft', () => {
-    expect(readBackVerdict({ code: CODE_MINE, url: 'https://www.threads.com/@someone_test/post/C8aBcD3eFgH', exact: true })).toMatchObject({
+    expect(readBackVerdict({ code: CODE_MINE, url: 'https://www.threads.com/@someone_test/post/C8aBcD3eFgH', exact: true, timing: 'new' })).toMatchObject({
       done: true,
       remoteActionId: CODE_MINE,
       conclusive: true,
@@ -181,7 +182,9 @@ describe('finding a post that is ours', () => {
     const absent = readBackVerdict(null);
     expect(absent).toMatchObject({ done: false, remoteActionId: null, conclusive: false });
     // Part of the text is something sent, and not the post that was approved.
-    expect(readBackVerdict({ code: CODE_MINE, url: null, exact: false })).toMatchObject({ done: false, conclusive: false });
+    expect(readBackVerdict({ code: CODE_MINE, url: null, exact: false, timing: 'new' })).toMatchObject({ done: false, conclusive: false });
+    // The whole of it, made just before the attempt began, cannot be shown to be this attempt's.
+    expect(readBackVerdict({ code: CODE_MINE, url: null, exact: true, timing: 'near' })).toMatchObject({ done: false, conclusive: false, remoteActionId: null });
   });
 });
 
@@ -380,8 +383,9 @@ describe('what the Threads adapter refuses, in a sentence and before it opens a 
 describe('telling the post this attempt made from an older one', () => {
   const OLD = 'Here is the weekly field report from the workshop and the latest results. The red glaze worked.';
   const NEW = 'Here is the weekly field report from the workshop and the latest results. The blue glaze failed.';
-  const seedOld = (text = OLD, visibleFromLoad = 1) =>
-    fake.posts.unshift({ code: 'OldPost001', text, visibleFromLoad, createdAt: LONG_AGO });
+  const seedAt = (text: string, visibleFromLoad: number, createdAt: string | null) =>
+    fake.posts.unshift({ code: 'OldPost001', text, visibleFromLoad, createdAt });
+  const seedOld = (text = OLD, visibleFromLoad = 1) => seedAt(text, visibleFromLoad, LONG_AGO);
   const NO_WAIT = { waitBeforeLookMs: () => 0, reloads: 0 };
   /** An attempt that began a minute ago, which is what a recovery is handed. */
   const began = (...codes: string[]): Attempt => ({ baseline: new Set(codes), startedAt: Date.now() - 60_000 });
@@ -452,10 +456,45 @@ describe('telling the post this attempt made from an older one', () => {
       expect(result.verification.evidence).toMatchObject({ readBackConfirmed: false });
     }, 60_000);
 
-    it('still confirms a post stamped a little before the start, which is clock skew and not age', async () => {
+    it('holds, with its address, a matching post stamped a little before the start, and does not confirm it', async () => {
+      // Thirty seconds early is either a clock that runs behind or a post made
+      // just before. Nothing here can tell which, so it is held, never confirmed.
       fake.createdOffsetMs = -30_000;
       const result = await publish(NEW);
-      expect(result.verification.evidence).toMatchObject({ readBackConfirmed: true });
+      expect(result.remoteActionId).toBeNull();
+      expect(result.verification.evidence).toMatchObject({ readBackConfirmed: false, postTiming: 'near', draftExact: true });
+      expect(String(result.verification.evidence.postCode)).toMatch(/^Fake/);
+      expect(result.verification.detail).toMatch(/just before this attempt began/);
+      expect(fake.submissions).toHaveLength(1);
+    }, 60_000);
+
+    it('does not confirm a refused post under an identical post the owner made a minute before and the first read did not draw', async () => {
+      const startedAt = Date.now();
+      seedAt(NEW, 2, new Date(startedAt - 60_000).toISOString());
+      fake.submit = 'refused_composer_open';
+      const result = await publish(NEW, { now: () => startedAt });
+      expect(notes[0]!.note.codes).not.toContain('OldPost001');
+      expect(fake.submissions).toEqual([NEW]);
+      expect(result.remoteActionId).toBeNull();
+      expect(result.verification.evidence).toMatchObject({ readBackConfirmed: false, postTiming: 'near', postCode: 'OldPost001' });
+    }, 60_000);
+
+    it('confirms a post created at exactly the moment the attempt began', async () => {
+      const startedAt = Date.now();
+      fake.createdAtOverride = new Date(startedAt).toISOString();
+      const result = await publish(NEW, { now: () => startedAt });
+      expect(result.verification.evidence).toMatchObject({ readBackConfirmed: true, draftExact: true });
+      expect(result.remoteActionId).toMatch(/^Fake/);
+    }, 60_000);
+
+    it('holds a matching post whose time has no zone, whichever zone the worker is in', async () => {
+      // The wall clock of right now in UTC with the zone left off: on a worker in
+      // Chicago a parser that guesses the local zone would read it as six hours in
+      // the future and confirm it.
+      fake.createdAtOverride = new Date().toISOString().slice(0, 19);
+      const result = await publish(NEW);
+      expect(result.remoteActionId).toBeNull();
+      expect(result.verification.evidence).toMatchObject({ readBackConfirmed: false });
     }, 60_000);
 
     it('holds a new post that carries only part of the draft, and says its address', async () => {
@@ -482,6 +521,27 @@ describe('telling the post this attempt made from an older one', () => {
       // post, and only its own time keeps it from being called the attempt's.
       seedOld(NEW);
       const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], attempt: began(CODE_MINE, 'D1xYzAbCdEf'), readBack: NO_WAIT });
+      expect(verdict).toMatchObject({ done: false, conclusive: false, remoteActionId: null });
+    });
+
+    it('says unknown, not done, for an identical post made a minute before the attempt that the baseline never saw', async () => {
+      const startedAt = Date.now();
+      seedAt(NEW, 1, new Date(startedAt - 60_000).toISOString());
+      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], attempt: { baseline: new Set([CODE_MINE]), startedAt }, readBack: NO_WAIT });
+      expect(verdict).toMatchObject({ done: false, conclusive: false, remoteActionId: null });
+      expect(verdict.detail).toMatch(/just before this attempt began/);
+    });
+
+    it('says done for a post created at exactly the moment the attempt began', async () => {
+      const startedAt = Date.now();
+      fake.posts.unshift({ code: 'NewPost002', text: NEW, visibleFromLoad: 1, createdAt: new Date(startedAt).toISOString() });
+      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], attempt: { baseline: new Set(), startedAt }, readBack: NO_WAIT });
+      expect(verdict).toMatchObject({ done: true, conclusive: true, remoteActionId: 'NewPost002' });
+    });
+
+    it('says unknown for a matching post whose time has no zone', async () => {
+      fake.posts.unshift({ code: 'NewPost002', text: NEW, visibleFromLoad: 1, createdAt: new Date().toISOString().slice(0, 19) });
+      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], attempt: began(), readBack: NO_WAIT });
       expect(verdict).toMatchObject({ done: false, conclusive: false, remoteActionId: null });
     });
 
@@ -551,14 +611,54 @@ describe('telling the post this attempt made from an older one', () => {
       expect(attemptFrom(attemptNote(ME, [], at), ME)).toEqual({ baseline: new Set(), startedAt: at });
     });
 
-    it('counts a post as new only on a readable time at or after the start less the skew', () => {
+    it('sorts a post by its own time against the start, with no allowance for the clocks', () => {
       const start = Date.parse('2026-12-02T09:00:00.000Z');
-      expect(createdSince('2026-12-02T09:00:01.000Z', start)).toBe(true);
-      expect(createdSince('2026-12-02T08:59:00.000Z', start)).toBe(true);
-      expect(createdSince('2026-12-02T08:57:00.000Z', start)).toBe(false);
-      expect(createdSince(null, start)).toBe(false);
-      expect(createdSince('', start)).toBe(false);
-      expect(createdSince('2 hours ago', start)).toBe(false);
+      expect(timingOf('2026-12-02T09:00:00.000Z', start)).toBe('new');
+      expect(timingOf('2026-12-02T09:00:01.000Z', start)).toBe('new');
+      // One millisecond early is not new.
+      expect(timingOf('2026-12-02T08:59:59.999Z', start)).toBe('near');
+      expect(timingOf('2026-12-02T08:59:00.000Z', start)).toBe('near');
+      expect(timingOf('2026-12-02T08:58:00.000Z', start)).toBe('near');
+      expect(timingOf('2026-12-02T08:57:59.999Z', start)).toBe('older');
+      expect(timingOf('2026-11-01T09:00:00.000Z', start)).toBe('older');
+    });
+
+    it('treats a time it cannot rely on as no time', () => {
+      const start = Date.parse('2026-12-02T09:00:00.000Z');
+      for (const bad of [null, undefined, '', '   ', 'now', '2m', '2 hours ago', '2026-12-02', '2026-12-02T10:00:00', '2026-12-02T10:00', '2026-12-02T10:00:00.000', '2026-12-02T10:00:00+0600', '2026-13-45T10:00:00Z']) {
+        expect(timingOf(bad as string | null | undefined, start), String(bad)).toBe('unknown');
+      }
+      expect(timingOf('2026-12-02T10:00:00Z', Number.NaN)).toBe('unknown');
+    });
+
+    it('reads an explicit zone, whatever it is, as the same instant', () => {
+      const start = Date.parse('2026-12-02T09:00:00.000Z');
+      // 09:30 UTC, written several ways.
+      for (const same of ['2026-12-02T09:30:00Z', '2026-12-02T09:30:00.000Z', '2026-12-02T04:30:00-05:00', '2026-12-02T15:00:00+05:30', '2026-12-02T09:30Z']) {
+        expect(createdAtMs(same), same).toBe(Date.parse('2026-12-02T09:30:00Z'));
+        expect(timingOf(same, start), same).toBe('new');
+      }
+      // The same wall clock with no zone says nothing.
+      expect(createdAtMs('2026-12-02T09:30:00')).toBeNull();
+    });
+
+    it('gives the same answers whatever time zone the process runs in', () => {
+      const start = Date.parse('2026-12-02T15:00:00.000Z');
+      const before = process.env.TZ;
+      try {
+        for (const zone of ['UTC', 'America/Chicago', 'Pacific/Auckland', 'Asia/Kolkata']) {
+          process.env.TZ = zone;
+          // Six hours before the start in UTC, written without its zone: a parser
+          // that guesses the local zone reads it as the start itself in Chicago.
+          expect(timingOf('2026-12-02T09:00:00', start), zone).toBe('unknown');
+          expect(timingOf('2026-12-02T09:00:00Z', start), zone).toBe('older');
+          expect(timingOf('2026-12-02T15:00:00Z', start), zone).toBe('new');
+          expect(timingOf('2026-12-02T10:00:00-05:00', start), zone).toBe('new');
+        }
+      } finally {
+        if (before === undefined) delete process.env.TZ;
+        else process.env.TZ = before;
+      }
     });
   });
 

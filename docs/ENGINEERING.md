@@ -497,8 +497,9 @@ migration that widens `accounts.channel`. See `docs/architecture/THREADS.md`.
   Finding a post stands on its address, `/@author/post/<code>`, and on no class
   name.
 - **A read-back is correlated with the attempt, on positive evidence.** A post
-  matching the draft is not the post this attempt made unless its own time says it
-  was created at or after the attempt began. Threads records the start time and the
+  matching the draft is not the post this attempt made unless its own time, with an
+  explicit zone, says it was created at or after the attempt began. No allowance is
+  made for clock skew: a match just before the start is held with its address. Threads records the start time and the
   posts it saw before Post is pressed (`ActionRequest.recordAttempt`, kept in the
   action row and handed back as `attemptNote`). Absence from one read of a profile
   is never newness. A post with no readable time, or one made earlier, is never

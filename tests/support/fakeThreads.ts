@@ -65,6 +65,8 @@ export class FakeThreads {
   omitTimes = false;
   /** Added to the time a post made by the simulator says it was created, to make it look older or newer. */
   createdOffsetMs = 0;
+  /** When set, the exact time a post made by the simulator says it was created, whatever the clock says. */
+  createdAtOverride: string | null = null;
   private serial = 0;
 
   private constructor(readonly browser: Browser, readonly context: BrowserContext) {}
@@ -108,7 +110,7 @@ export class FakeThreads {
           // Relative to the loads so far: a profile that lags draws the post from
           // the second look after the submit, whatever was loaded before it.
           visibleFromLoad: this.submit === 'accepted_late' ? this.profileLoads + 2 : 1,
-          createdAt: this.omitTimes ? null : new Date(Date.now() + this.createdOffsetMs).toISOString(),
+          createdAt: this.omitTimes ? null : (this.createdAtOverride ?? new Date(Date.now() + this.createdOffsetMs).toISOString()),
         });
       }
       const close = ['accepted', 'vanished', 'accepted_late', 'accepted_truncated'].includes(this.submit);
