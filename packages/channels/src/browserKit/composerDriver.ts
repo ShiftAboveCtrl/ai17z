@@ -141,15 +141,56 @@ const TYPING_CHUNK_CHARS = 100;
 const TYPING_CHUNK_TIMEOUT_MS = 15_000;
 
 /**
- * How long one attempt may spend typing. Two attempts have to fit inside the
- * tab's 180 s hold (`TAB_HOLD_MS`). The typing fits; opening, submitting and
- * the read-back after posting are bounded separately.
+ * How long one attempt may spend putting the text in. Everything the post does
+ * while it holds the action tab has to finish inside the tab's 180 s hold
+ * (`TAB_HOLD_MS`): opening the composer, this, the button wait, the submit and
+ * the read-back on the profile. Those are bounded separately and add up to
+ * about a minute at their slowest, so this is the one number that must not grow.
  */
 const TYPING_BUDGET_CAP_MS = 70_000;
 
 export function typingBudgetMs(chars: number): number {
   return Math.min(TYPING_BUDGET_CAP_MS, 20_000 + chars * 45);
 }
+
+/**
+ * The longest draft that is still typed key by key from start to finish.
+ *
+ * Typing costs about 29 ms a character on the live machine: the 2026-12-02 post
+ * of 5,409 characters reached 2,405 in the 70 s budget, which is 34 characters
+ * a second with the pauses. At that rate 1,500 characters take about 45 s, so a
+ * machine up to half as slow again still finishes inside the 70 s budget, and a
+ * draft this short is entered exactly as it was before this limit existed (a
+ * 1,750 character post had gone through on a faster machine). Past it, typing
+ * cannot be trusted to finish inside the hold whatever the budget is set to
+ * (6,000 characters would take about three minutes), so the body is inserted
+ * instead, see `fillComposer`.
+ */
+export const TYPED_DRAFT_MAX_CHARS = 1_500;
+
+/**
+ * How much of a long draft is still typed with real key events.
+ *
+ * The first characters go in as keystrokes so the editor has seen genuine input
+ * before anything is inserted: X only enables its post button once its editor
+ * has processed real input events, and this keeps that true for a long draft
+ * exactly as it is for a short one. Two hundred characters cost about six
+ * seconds at the live rate.
+ */
+const TYPED_LEAD_CHARS = 200;
+
+/**
+ * Characters per insert call. An insert is one input event for the whole piece
+ * and the editor re-renders once for it; small enough that no single call is
+ * anywhere near its deadline, large enough that 25,000 characters are 50 calls.
+ */
+const INSERT_CHUNK_CHARS = 500;
+
+/** Deadline for one inserted piece. A call that hangs is abandoned, never awaited for ever. */
+const INSERT_CHUNK_TIMEOUT_MS = 15_000;
+
+/** Least budget left for which a long draft is cleared and entered a second time. */
+const SECOND_PASS_MIN_MS = 30_000;
 
 /**
  * Types text in chunks, each with its own deadline, inside one overall budget.
@@ -178,11 +219,75 @@ export async function typeIntoEditor(editor: Locator, text: string, budgetMs: nu
 }
 
 /**
+ * Inserts text at the caret of the focused editor, piece by piece, inside one
+ * budget. Returns false when the budget ran out before all of it was sent.
+ *
+ * A line break is a real Enter key press and never part of an inserted piece:
+ * the editor makes a paragraph of a key press, and that is what typing does, so
+ * a draft keeps the same shape whichever way it went in. Everything else goes
+ * through `keyboard.insertText`, which sends the piece as one native text input
+ * (CDP `Input.insertText`, the same event a paste or an IME commit raises)
+ * rather than one key event per character. That is what makes the time
+ * independent of the length: on a Draft.js editor with link, hashtag and mention
+ * decorators, the stand-in used to measure this, 25,000 characters in 500
+ * character pieces took 0.7 s against 15 ms a character typed.
+ *
+ * Pieces are cut on code points, never UTF-16 units, for the reason typing is.
+ * A piece that throws or hangs ends the insertion, as a chunk that throws ends
+ * typing: the draft is partial by definition and the read-back says so.
+ */
+export async function insertIntoEditor(page: Page, text: string, budgetMs: number): Promise<boolean> {
+  const deadline = Date.now() + budgetMs;
+  const lines = text.split(/\r\n|\n/);
+  for (let line = 0; line < lines.length; line += 1) {
+    if (line > 0) {
+      if (Date.now() >= deadline) return false;
+      try {
+        await page.keyboard.press('Enter');
+      } catch {
+        // The page replaced the editor mid-insert; the read-back reports the partial draft.
+        return true;
+      }
+    }
+    const points = Array.from(lines[line] ?? '');
+    for (let at = 0; at < points.length; at += INSERT_CHUNK_CHARS) {
+      if (Date.now() >= deadline) return false;
+      const piece = points.slice(at, at + INSERT_CHUNK_CHARS).join('');
+      let timer: NodeJS.Timeout | undefined;
+      try {
+        await Promise.race([
+          page.keyboard.insertText(piece),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error('insert timed out')), INSERT_CHUNK_TIMEOUT_MS);
+          }),
+        ]);
+      } catch {
+        // Partial by definition: stop here and let the read-back decide.
+        return true;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
+    }
+  }
+  return true;
+}
+
+/**
  * Puts the text into the composer, and proves the whole of it went in.
  *
  * Readiness is proved before typing rather than recovered from afterwards, and
  * the check is on the *entire* draft rather than its first characters: a draft
  * correct at the start and cut off later is the shape of the bug that shipped.
+ *
+ * **How the text goes in depends on its length, and only its length.** Up to
+ * `TYPED_DRAFT_MAX_CHARS` it is typed key by key, as it always was. Past that,
+ * typing cannot finish inside the tab's hold, so the first `TYPED_LEAD_CHARS`
+ * are typed and the rest is inserted (`insertIntoEditor`). The read-back below
+ * is the same for both: the whole draft, compared by fingerprint, before
+ * anything is submitted, and a mismatch never submits. If the editor does not
+ * accept an inserted body, the draft is cleared once and inserted again, and a
+ * second failure ends in `composer_text_mismatch` with nothing posted. Typing
+ * is not a fallback for a long draft, because it could not finish.
  *
  * The comparison is on the fingerprint, not the raw string, because an editor
  * turns a typed @mention into a link node. It strips punctuation and case and
@@ -196,16 +301,32 @@ export async function fillComposer(
   options: { budgetMs?: number } = {},
 ): Promise<string> {
   const wanted = fingerprint(text);
-  const budgetMs = options.budgetMs ?? typingBudgetMs(text.length);
+  const chars = Array.from(text).length;
+  const inserted = chars > TYPED_DRAFT_MAX_CHARS;
+  const budgetMs = options.budgetMs ?? (inserted ? TYPING_BUDGET_CAP_MS : typingBudgetMs(text.length));
+  const finishBy = Date.now() + budgetMs;
   let landed = '';
   let outOfTime = false;
+  let passes = 0;
 
   for (let attempt = 0; attempt < COMPOSER_ATTEMPTS; attempt += 1) {
+    // A second pass of a long draft only when the budget can still hold one,
+    // so the draft is not cleared to be started over with no time to finish it.
+    if (attempt > 0 && inserted && finishBy - Date.now() < SECOND_PASS_MIN_MS) break;
     if (attempt > 0) await clearComposer(page, editor);
 
     await readyForTyping(editor);
+    passes += 1;
 
-    outOfTime = !(await typeIntoEditor(editor, text, budgetMs));
+    if (inserted) {
+      // One budget for both halves and both attempts: the hold on the tab is
+      // what is being protected, and a second pass must not double it.
+      const lead = Array.from(text).slice(0, TYPED_LEAD_CHARS).join('');
+      const leadSent = await typeIntoEditor(editor, lead, Math.min(typingBudgetMs(TYPED_LEAD_CHARS), Math.max(0, finishBy - Date.now())));
+      outOfTime = !leadSent || !(await insertIntoEditor(page, Array.from(text).slice(TYPED_LEAD_CHARS).join(''), Math.max(0, finishBy - Date.now())));
+    } else {
+      outOfTime = !(await typeIntoEditor(editor, text, budgetMs));
+    }
     await settle(400, 900);
 
     landed = (await editor.innerText().catch(() => '')).trim();
@@ -219,18 +340,19 @@ export async function fillComposer(
   if (outOfTime) {
     throw PipelineError.retryable(
       'composer_typing_timeout',
-      `Typing stopped at ${landed.length} of ${text.length} characters after ${Math.round(budgetMs / 1000)} seconds. Nothing was posted.`,
+      `The text stopped going in at ${landed.length} of ${text.length} characters after ${Math.round(budgetMs / 1000)} seconds. Nothing was posted.`,
       { wantedChars: text.length, landedChars: landed.length, budgetMs },
     );
   }
 
   // Deliberately not a submit. A composer holding the wrong text is the one
   // situation where doing nothing is the whole job.
+  const times = passes === 1 ? 'once' : `${passes} times`;
   throw PipelineError.retryable(
     landed ? 'composer_text_mismatch' : 'composer_empty',
     landed
-      ? `The composer holds ${landed.length} characters of a ${text.length} character draft, after ${COMPOSER_ATTEMPTS} attempts.`
-      : `The composer was still empty after typing, ${COMPOSER_ATTEMPTS} times.`,
+      ? `The composer holds ${landed.length} characters of a ${text.length} character draft, after entering it ${times}. Nothing was posted.`
+      : `The composer was still empty after entering the text ${times}. Nothing was posted.`,
     { wantedChars: text.length, landedChars: landed.length },
   );
 }

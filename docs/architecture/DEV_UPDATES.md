@@ -80,10 +80,45 @@ agent's stored policy is not changed, and a project left at 280 is judged under
 the agent's own policy exactly as before. Characters are counted per code point
 with a link at its full length, which is never less than X's own count.
 
-The X adapter types the whole text into the focused composer. If X will not
-enable the post button for a draft over 280 characters, the job fails at once
-with a sentence saying the account does not take long posts. It is not retried
-and the text is never shortened.
+The X adapter puts the whole text into the focused composer. Up to 1,500
+characters it is typed key by key, as it always was. Past that it types the
+first 200 characters and inserts the rest in pieces of 500 (one native text
+input per piece, a line break being a real Enter press), because typing costs
+about 29 ms a character and an attempt may hold the action tab for only 180
+seconds: the 5,409 character update of 2026-12-02 stopped at 2,405 characters
+after 70 seconds. Inserting takes about 0.7 seconds for 25,000 characters
+against a Draft.js editor with link, hashtag and mention decorators, so the
+time no longer depends on the length and the supported maximum is the project
+limit, up to 25,000. That measurement is against a stand-in for X's editor, not
+X itself; the proof on the real editor is the first long post that publishes.
+Either way the whole draft is read back from the editor and compared before
+anything is submitted, and a mismatch (or an editor that ignores the insert)
+clears it once, tries again, and then fails with nothing posted.
+
+If X will not enable the post button for a draft over 280 characters, the job
+fails at once with a sentence saying the account does not take long posts. It is
+not retried and the text is never shortened.
+
+### Failing before the submit
+
+An adapter says when an attempt ended before it asked the page to submit
+(`submitBoundary` in `packages/channels/src/browserKit/submitBoundary.ts`): the
+error carries `beforeSubmit` in its data. The executor records that on the
+action (`verification.postOutcome = NOT_SENT`), and the next attempt of a
+development update goes ahead without asking the account, because nothing
+left the machine for the account to hold. Everything else is unchanged: an
+attempt that reached its submit, or that nobody can prove did not, is still
+checked against the account and never sent again unasked. The marker describes
+only the attempt before the current one: it is removed by the next failure that
+is not marked, and it never replaces an `AMBIGUOUS` marker.
+
+A FAILED update whose every action carries that marker (or, for one that failed
+before the marker existed, whose only attempt's trace ends in an error only the
+opening and typing steps throw) may be submitted again by its sender: the new
+update takes the title, the post, the cited release and the request id, and the
+failed one keeps its words and history with a line saying it was set aside. A
+published update, one held for review, and one that may have reached the
+account still refuse the repeat.
 
 ## Threads
 

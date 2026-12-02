@@ -10,6 +10,7 @@ import {
   typeIntoEditor,
   typingBudgetMs,
   returnToIdle as kitReturnToIdle,
+  submitBoundary,
   visibleDialogOf,
   waitForEnabled,
   type OpenComposer,
@@ -397,8 +398,14 @@ export async function postOwn(
   verification: VerificationResult,
 ): Promise<ActionResult> {
   const me = selfHandles(ctx);
+  // Where this attempt stopped relative to its submit. Anything thrown before
+  // `cross()` is marked as having sent nothing, which is what lets the executor
+  // retry it without asking the account first. Anything from there on is left
+  // unmarked, as it always was: from the first attempt to submit, nothing can
+  // say the post did not go out.
+  const boundary = submitBoundary();
 
-  return withSession(ctx, 'ACTION', async ({ page }) => {
+  return boundary.guard(() => withSession(ctx, 'ACTION', async ({ page }) => {
     // The compose route opens a dialog on its own. When X changes it, the
     // timeline's inline composer is the fallback rather than a failure.
     await goto(page, X_URLS.compose);
@@ -474,6 +481,9 @@ export async function postOwn(
     });
 
     let composerClosed = false;
+    // Crossed before the call, not after it: a click that landed and then
+    // reported a failure is the case the boundary exists for.
+    boundary.cross();
     try {
       await submitComposer(page, opened);
       composerClosed = await composerLetGo(opened.editor, 8_000);
@@ -544,7 +554,7 @@ export async function postOwn(
         },
       },
     };
-  });
+  }));
 }
 
 /**

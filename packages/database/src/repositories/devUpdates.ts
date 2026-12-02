@@ -334,6 +334,57 @@ export async function findDuplicate(
   return null;
 }
 
+/**
+ * Failed updates that a new submission would collide with, by any of the rules
+ * that refuse a repeat: the request id, the title, the exact post, or a cited
+ * commit, pull request, issue or release.
+ *
+ * Read outside the submission's transaction on purpose: deciding whether one of
+ * them ever reached the account reads actions and traces, and a failed update is
+ * settled, so nothing about it changes between this read and the transaction.
+ */
+export async function failedBlockers(
+  input: { projectId: string; clientRequestId: string | null; factFingerprint: string; textFingerprint: string; evidenceKeys: string[] },
+): Promise<DevUpdateRow[]> {
+  const rows = await query(
+    `SELECT * FROM dev_updates
+      WHERE project_id = $1 AND status = 'FAILED'
+        AND (fact_fingerprint = $2 OR text_fingerprint = $3
+             OR ($4::text IS NOT NULL AND client_request_id = $4)
+             OR evidence_keys && $5::text[])
+      ORDER BY created_at`,
+    [input.projectId, input.factFingerprint, input.textFingerprint, input.clientRequestId, input.evidenceKeys],
+  );
+  return mapRows<DevUpdateRow>(rows) as DevUpdateRow[];
+}
+
+/**
+ * Lets a failed update that never reached the account stop blocking a
+ * resubmission of the same thing.
+ *
+ * The unique indexes are what refuse a repeat, so the keys they hold are the
+ * only thing that changes: the fingerprints are made unique to this row, the
+ * request id and evidence keys are released. The words, the history, the job and
+ * the FAILED status stay, so the owner still sees what failed and why, and the
+ * entry added here says it was set aside. Only a FAILED row moves.
+ */
+export async function releaseFailedKeys(tx: Tx, id: string, reason: string): Promise<boolean> {
+  const entry: DevUpdateHistoryEntry = { at: new Date().toISOString(), status: 'FAILED', actor: 'system', reason: reason.slice(0, 2_000) };
+  const row = await tx.one(
+    `UPDATE dev_updates
+        SET fact_fingerprint = fact_fingerprint || ':released:' || id::text,
+            text_fingerprint = text_fingerprint || ':released:' || id::text,
+            client_request_id = NULL,
+            evidence_keys = '{}',
+            history = history || $2::jsonb,
+            updated_at = now()
+      WHERE id = $1 AND status = 'FAILED'
+      RETURNING id`,
+    [id, JSON.stringify([entry])],
+  );
+  return row !== null && row !== undefined;
+}
+
 /** Every evidence reference this project has already used. */
 export async function knownEvidenceKeys(tx: Tx, projectId: string): Promise<Set<string>> {
   const rows = await tx.many<{ key: string }>(

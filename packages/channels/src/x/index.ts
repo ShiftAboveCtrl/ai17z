@@ -21,6 +21,7 @@ import type {
   LookedUp,
   VerificationResult,
 } from '../contract';
+import { markBeforeSubmit } from '../browserKit/submitBoundary';
 import { SEL, X_URLS, articleForStatus } from './selectors';
 import { observeAuthPage } from './auth';
 import { signInWithStoredCredentials } from './credentialSignIn';
@@ -669,11 +670,14 @@ export const xAdapter: ChannelAdapter = {
     if (!['REPLY', 'POST', 'LIKE', 'REPOST'].includes(request.type)) {
       throw PipelineError.permanent('unsupported_action', `The X adapter cannot perform ${request.type} yet.`);
     }
-    const verification = await xAdapter.verifyAction(ctx, request);
+    // Verifying only looks: whatever it throws, nothing was submitted.
+    const verification = await xAdapter.verifyAction(ctx, request).catch((error: unknown) => {
+      throw markBeforeSubmit(error);
+    });
     if (!verification.verified) {
       // Refusing is the correct outcome: a reply sent to an unverified article is
       // worse than a reply that never goes out.
-      throw PipelineError.review('target_unverified', verification.detail, { targetRef: request.targetRef });
+      throw markBeforeSubmit(PipelineError.review('target_unverified', verification.detail, { targetRef: request.targetRef }));
     }
     if (request.dryRun) {
       return { status: 'DRY_RUN', remoteActionId: null, remoteActionUrl: null, verification };

@@ -6,6 +6,7 @@ import {
   fillComposer,
   fingerprint,
   returnToIdle as kitReturnToIdle,
+  submitBoundary,
   visibleDialogOf,
   waitForEnabled,
   type OpenComposer,
@@ -342,6 +343,11 @@ export interface PublishInput {
   recordAttempt?: (note: Record<string, unknown>) => Promise<void>;
   /** The clock, in epoch milliseconds. A seam for tests; the worker's own clock otherwise. */
   now?: () => number;
+  /**
+   * Shared with the caller when it wants the boundary to cover what it does around
+   * this call too, such as leasing the tab. Made here when absent.
+   */
+  boundary?: ReturnType<typeof submitBoundary>;
 }
 
 /**
@@ -371,6 +377,14 @@ export interface PublishInput {
  * a post found there is confirmed whatever the composer did.
  */
 export async function publishOnPage(page: Page, input: PublishInput): Promise<ActionResult> {
+  // Anything thrown before `cross()` below is marked as sent nothing, which lets
+  // the executor retry it without asking the account. From the submit on, nothing
+  // is marked, as before. See `browserKit/submitBoundary.ts`.
+  const boundary = input.boundary ?? submitBoundary();
+  return boundary.guard(() => publishBody(page, input, boundary.cross));
+}
+
+async function publishBody(page: Page, input: PublishInput, crossSubmit: () => void): Promise<ActionResult> {
   const { text, me, verification } = input;
   const waits = input.waits ?? DEFAULT_SUBMIT_WAITS;
 
@@ -449,6 +463,9 @@ export async function publishOnPage(page: Page, input: PublishInput): Promise<Ac
 
   let composerClosed = false;
   let submitError: string | null = null;
+  // Before the call, not after it: a click that landed and then reported a
+  // failure is the case this line exists for.
+  crossSubmit();
   try {
     await submitComposer(opened);
     composerClosed = await composerLetGo(opened.editor, waits.composerCloseMs);

@@ -74,6 +74,10 @@ function fakePage(editor: ReturnType<typeof fakeEditor>) {
       async press(key: string) {
         if (key === 'Delete') editor.state.text = '';
       },
+      // Past 1,500 characters the rest of a draft is inserted, not typed.
+      async insertText(piece: string) {
+        editor.state.text += piece;
+      },
     },
   };
 }
@@ -91,7 +95,7 @@ describe('a long post is typed whole', () => {
     expect(editor.state.typeCalls.reduce((n, c) => n + c.chars, 0)).toBe(1438);
   });
 
-  it('types 1,750 characters on the same slow machine', async () => {
+  it('puts 1,750 characters in on the same slow machine, typing the start and inserting the rest', async () => {
     const text = longText(1750);
     const editor = fakeEditor(28);
     await expect(fillComposer(fakePage(editor) as never, editor as never, text)).resolves.toBe(text);

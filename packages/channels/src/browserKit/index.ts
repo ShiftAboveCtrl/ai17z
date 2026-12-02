@@ -12,6 +12,7 @@
  */
 export * from './tabSession';
 export * from './composerDriver';
+export * from './submitBoundary';
 export * from './authObserver';
 export * from './credentialLoop';
 export * from './pageJson';

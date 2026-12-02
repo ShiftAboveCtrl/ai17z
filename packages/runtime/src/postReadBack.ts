@@ -35,3 +35,21 @@ export const POST_OUTCOME_AMBIGUOUS = 'AMBIGUOUS';
 export function priorPostWasAmbiguous(verification: Record<string, unknown> | null | undefined): boolean {
   return verification?.postOutcome === POST_OUTCOME_AMBIGUOUS;
 }
+
+/**
+ * Marker for an attempt that ended before the adapter asked the page to submit.
+ *
+ * Set only from an error the adapter itself marked (`endedBeforeSubmit` in
+ * `@xbam/channels`): it threw before the first thing that could send, so the
+ * text never left the machine and the account cannot hold it. That is the one
+ * failure a retry may proceed after without asking the account, because there
+ * is nothing on the account to find. It is written by the attempt's own failure
+ * and removed by the next failure that was not marked, so it can only ever
+ * describe the attempt immediately before the one being made.
+ */
+export const POST_OUTCOME_NOT_SENT = 'NOT_SENT';
+
+/** True when the last attempt on an action row provably ended before its submit. */
+export function priorPostWasNotSent(verification: Record<string, unknown> | null | undefined): boolean {
+  return verification?.postOutcome === POST_OUTCOME_NOT_SENT;
+}
