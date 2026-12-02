@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import type { Blocker } from '@xbam/shared/contracts';
+import { getNetworkProfile, isBrowserNetwork, type Blocker } from '@xbam/shared/contracts';
 import { ArrowLeft, ArrowRight, Check } from 'lucide-react';
 import { ApiError } from '@app/lib/api';
 import { connectAccount, createAgent, linkAccount, preflightAgent, saveBlueskyAccount, saveModel } from '@app/lib/setup';
@@ -27,7 +27,7 @@ interface Draft {
   responseLength: 'TERSE' | 'SHORT' | 'MEDIUM' | 'LONG' | 'ADAPTIVE';
   providerId: string;
   model: string;
-  channel: 'none' | 'mock' | 'x' | 'bluesky';
+  channel: 'none' | 'mock' | 'x' | 'threads' | 'bluesky';
   handle: string;
   /** Held only until Create is pressed, then sent to be checked and sealed. Never shown. */
   appPassword: string;
@@ -300,7 +300,7 @@ export function CreateAgent() {
           <>
             <Field label="Channel" hint="The mock channel is real: it runs the entire pipeline and stops at the action boundary.">
               <div className="grid gap-2 sm:grid-cols-2">
-                {(['mock', 'x', 'bluesky', 'none'] as const).map((option) => {
+                {(['mock', 'x', 'threads', 'bluesky', 'none'] as const).map((option) => {
                   const info = channels.data?.items.find((c) => c.id === option);
                   return (
                     <button
@@ -313,7 +313,7 @@ export function CreateAgent() {
                       <span className="mt-1 block text-[11px] text-bone-faint">
                         {option === 'mock'
                           ? 'Local, deterministic'
-                          : option === 'x'
+                          : isBrowserNetwork(option)
                             ? 'Needs a browser sign-in'
                             : option === 'bluesky'
                               ? 'Needs an app password'
@@ -357,9 +357,9 @@ export function CreateAgent() {
               <Field
                 label="Handle"
                 htmlFor="handle"
-                hint={draft.channel === 'x' ? 'The X username this agent posts from, without the @.' : 'Any label. The mock channel does not check it.'}
+                hint={isBrowserNetwork(draft.channel) ? `The ${getNetworkProfile(draft.channel)?.displayName} username this agent posts from, without the @.` : 'Any label. The mock channel does not check it.'}
               >
-                <input id="handle" className="field" value={draft.handle} onChange={(e) => set('handle', e.target.value)} placeholder={draft.channel === 'x' ? 'your_handle' : 'local'} />
+                <input id="handle" className="field" value={draft.handle} onChange={(e) => set('handle', e.target.value)} placeholder={isBrowserNetwork(draft.channel) ? 'your_handle' : 'local'} />
               </Field>
             )}
           </>

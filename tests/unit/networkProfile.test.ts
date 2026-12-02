@@ -25,8 +25,8 @@ import {
  * always was, never with a throw.
  */
 describe('the network profile registry', () => {
-  it('describes X and Bluesky and nothing else yet', () => {
-    expect(listNetworkProfiles().map((profile) => profile.channel).sort()).toEqual(['bluesky', 'x']);
+  it('describes X, Bluesky and Threads and nothing else yet', () => {
+    expect(listNetworkProfiles().map((profile) => profile.channel).sort()).toEqual(['bluesky', 'threads', 'x']);
     // Every profile is keyed by a channel the product actually has.
     for (const profile of listNetworkProfiles()) expect(CHANNELS).toContain(profile.channel);
   });
@@ -37,14 +37,14 @@ describe('the network profile registry', () => {
   });
 
   it('answers an unknown, empty or missing channel with nothing, never a throw', () => {
-    for (const channel of ['discord', 'threads', '', null, undefined, 'X']) {
+    for (const channel of ['discord', 'slack', '', null, undefined, 'X']) {
       expect(getNetworkProfile(channel)).toBeUndefined();
     }
   });
 });
 
 describe('what an unknown channel is treated as', () => {
-  const unknown = ['mock', 'telegram', 'farcaster', 'threads', 'not-a-channel', '', null, undefined] as const;
+  const unknown = ['mock', 'telegram', 'farcaster', 'discord', 'not-a-channel', '', null, undefined] as const;
 
   it('is not browser driven', () => {
     for (const channel of unknown) expect(isBrowserNetwork(channel)).toBe(false);

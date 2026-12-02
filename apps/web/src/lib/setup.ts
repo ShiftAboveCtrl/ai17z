@@ -91,12 +91,18 @@ export async function connectAccount(
   return account;
 }
 
-/** Attaches an account to an agent, with the default triggers. See `connectAccount`. */
+/**
+ * Attaches an account to an agent, with the default triggers. See `connectAccount`.
+ *
+ * With no action named, none is sent: the API answers with what the account's
+ * channel can do. Sending `REPLY` from here granted it to a channel that cannot
+ * reply.
+ */
 export async function linkAccount(agentId: string, accountId: string, actionType?: string): Promise<void> {
   await post(`/api/agents/${agentId}/accounts`, {
     accountId,
     triggerEventTypes: [...DEFAULT_TRIGGER_EVENT_TYPES],
-    actionType: actionType ?? 'REPLY',
+    ...(actionType ? { actionType } : {}),
   });
 }
 

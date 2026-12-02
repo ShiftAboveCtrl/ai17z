@@ -1,4 +1,4 @@
-import { describeSignIn, isBrowserNetwork, type Blocker } from '@xbam/shared/contracts';
+import { ACTION_CAPABILITIES, describeSignIn, getNetworkProfile, isBrowserNetwork, type Blocker, type Capability } from '@xbam/shared/contracts';
 import { noBrowserWorker, noWorkerRunning } from '@xbam/shared';
 import {
   accountCredentials,
@@ -18,6 +18,32 @@ import { getChannelAdapter } from '@xbam/channels';
   Studio. Two copies of this list would agree until somebody added a blocker to
   one of them.
 */
+
+/**
+ * The permission an agent must hold on an account to do what its link says it does.
+ *
+ * It used to be REPLY for every link, which was true while every channel could
+ * reply. A channel that cannot reply links its agents with the action it can
+ * perform (`POST` for Threads) and grants exactly that, so demanding REPLY of
+ * them blocked a correctly set up agent behind a permission nothing could use.
+ *
+ * Only a channel that cannot reply gets the new answer. Where the adapter can
+ * reply the answer is REPLY whatever the link says, exactly as before, and a
+ * monitor-only link, or an action the channel cannot perform, keeps REPLY too.
+ */
+export function capabilityNeededBy(
+  actionType: string | null | undefined,
+  channelCapabilities: readonly string[],
+): Capability {
+  if (channelCapabilities.includes('REPLY')) return 'REPLY';
+  const named = ACTION_CAPABILITIES.find((capability) => capability === actionType && channelCapabilities.includes(capability));
+  return named ?? 'REPLY';
+}
+
+/** The verb a sentence uses for a capability: "reply", "post", "send direct messages". */
+function describeAct(capability: Capability): string {
+  return capability === 'DIRECT_MESSAGE' ? 'send direct messages' : capability.toLowerCase().replace(/_/g, ' ');
+}
 
 /**
  * What is stopping this agent from running.
@@ -78,7 +104,7 @@ export async function startPreflight(agentId: string): Promise<Blocker[]> {
   if (enabledLinks.length === 0) {
     blockers.push({
       what: 'No account is connected, so there is nothing for it to read.',
-      fix: 'Connect an X or Bluesky account.',
+      fix: 'Connect an account on X, Threads or Bluesky.',
       where: 'account',
     });
   }
@@ -95,7 +121,7 @@ export async function startPreflight(agentId: string): Promise<Blocker[]> {
       blockers.push({
         what:
           account.status === 'NEEDS_AUTH' || account.status === 'SESSION_EXPIRED'
-            ? `The ${account.channel.toUpperCase()} session for @${account.handle} has expired.`
+            ? `The ${getNetworkProfile(account.channel)?.displayName ?? account.channel.toUpperCase()} session for @${account.handle} has expired.`
             : `@${account.handle} is not connected (${account.status.toLowerCase().replace(/_/g, ' ')}).`,
         fix: account.channel === 'telegram' ? 'Reconnect the Telegram bot with a working token.'
           : account.channel === 'farcaster' ? 'Reconnect with an authorized Farcaster app signer.' : 'Sign in again.',
@@ -135,10 +161,12 @@ export async function startPreflight(agentId: string): Promise<Blocker[]> {
     }
 
     const grants = await capabilitiesRepo.grantsFor(agentId, link.accountId);
-    if (!grants.has('REPLY')) {
+    const needed = capabilityNeededBy(link.actionType, getChannelAdapter(account.channel).capabilities);
+    if (!grants.has(needed)) {
+      const act = describeAct(needed);
       blockers.push({
-        what: `This agent is not permitted to reply through @${account.handle}.`,
-        fix: 'Grant it the reply capability on the account.',
+        what: `This agent is not permitted to ${act} through @${account.handle}.`,
+        fix: `Grant it the ${act} capability on the account.`,
         where: 'capabilities',
       });
     }

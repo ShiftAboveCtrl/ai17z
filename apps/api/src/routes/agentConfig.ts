@@ -16,6 +16,7 @@ import {
 } from '@xbam/shared/contracts';
 import { BadRequestError, ConflictError, ForbiddenError, NotFoundError } from '@xbam/shared';
 import { getCapability } from '@xbam/tools';
+import { defaultActionTypeFor } from '@xbam/channels';
 import {
   setCapabilityPermission,
   toolpackViews,
@@ -239,7 +240,10 @@ export async function agentConfigRoutes(app: FastifyInstance): Promise<void> {
         z.object({
           accountId: z.string().uuid(),
           triggerEventTypes: z.array(z.string()).min(1).default([...DEFAULT_TRIGGER_EVENT_TYPES]),
-          actionType: z.string().default('REPLY'),
+          // Absent means what the account's channel can do. Defaulting it here to
+          // REPLY would grant a channel that cannot reply a permission it can
+          // never use, and attempt a reply its adapter has to refuse.
+          actionType: z.string().optional(),
           enabled: z.boolean().default(true),
           capabilities: z.array(Capability).optional(),
         }),
@@ -247,7 +251,13 @@ export async function agentConfigRoutes(app: FastifyInstance): Promise<void> {
       );
       const account = await accountsRepo.getAccount(body.accountId);
       if (!account || account.ownerId !== user.id) throw new NotFoundError('Account');
-      await accountsRepo.linkAgentAccount({ agentId: agent.id, ...body });
+      await accountsRepo.linkAgentAccount({
+        agentId: agent.id,
+        accountId: body.accountId,
+        triggerEventTypes: body.triggerEventTypes,
+        actionType: body.actionType ?? defaultActionTypeFor(account.channel),
+        enabled: body.enabled,
+      });
 
       // A posting schedule with no account is a schedule that never fires.
       //

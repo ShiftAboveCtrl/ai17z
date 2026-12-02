@@ -36,7 +36,7 @@ beforeEach(() => {
   listAccounts.mockReset();
 });
 
-describe.each(['bluesky', 'mock', 'threads', 'a-channel-nobody-built'])('a reading account on %s', (channel) => {
+describe.each(['bluesky', 'mock', 'discord', 'a-channel-nobody-built'])('a reading account on %s', (channel) => {
   beforeEach(() => requireAccount.mockResolvedValue(account(channel)));
 
   it('is refused when asked to read an account, and nothing is recorded', async () => {

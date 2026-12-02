@@ -250,6 +250,7 @@ tagged, a clean install and upgrade test on Windows confirms no data is lost.
 - [Cadence](docs/architecture/CADENCE.md) · [Capabilities](docs/architecture/CAPABILITIES.md) · [Easy Mode](docs/architecture/EASY_MODE.md)
 - [Sign-in and security challenges](docs/architecture/SIGN_IN.md) · [Persona sources](docs/architecture/PERSONA_SOURCES.md)
 - [Browser runtime](docs/architecture/X_RUNTIME.md) · [Reading channels](docs/architecture/X_READING.md) · [Notifications](docs/architecture/NOTIFICATIONS.md)
+- [Threads](docs/architecture/THREADS.md)
 - [Agent packages](docs/architecture/AGENT_PACKAGES.md) · [Security](docs/architecture/SECURITY.md) · [Updates](docs/architecture/UPDATES.md)
 - [Engineering notes](docs/ENGINEERING.md) · [Releasing](docs/RELEASING.md) · [Backup mirror](docs/operations/FORGEJO_BACKUP.md)
 

@@ -6,6 +6,9 @@ export * from './registry';
 export { accountReaderFor, canReadAccounts, type AccountReader } from './accountReaders';
 export { mockAdapter } from './mock/index';
 export { xAdapter } from './x/index';
+// Threads, through the signed-in Chrome window like X. It publishes one text
+// post and reads it back; everything else says it is not supported.
+export { threadsAdapter, observeAuthPage as observeThreadsAuthPage, THREADS_CHALLENGE_SIGNALS, THREADS_SEL } from './threads/index';
 export { telegramAdapter, inspectBot as inspectTelegramBot, readChat as readTelegramChat, describeChat as describeTelegramChat } from './telegram/index';
 export { eventOf as telegramEventOf, addressing as telegramAddressing } from './telegram/normalise';
 // Bluesky, over the AT Protocol's HTTP API. The reads are a namespace because

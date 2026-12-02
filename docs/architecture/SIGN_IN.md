@@ -184,8 +184,12 @@ login form, looks like.
 - `packages/channels/src/x/auth.ts` — `observeAuthPage`, which only looks
 - `packages/channels/src/x/credentialSignIn.ts` — the one path that types,
   which decides what it is looking at by calling the observer
+- `packages/channels/src/threads/selectors.ts` and `auth.ts`: the same, for
+  Threads, through the same observation loop in the browser kit. Threads has no
+  stored-password path: see [THREADS.md](THREADS.md)
 - `apps/worker/src/signIn.ts` — the watcher, which only writes state
-- `apps/worker/src/browserTasks.ts` — the tasks, which own no selectors
+- `apps/worker/src/browserTasks.ts`: the tasks, which own no selectors. The
+  address a sign-in window opens on comes from the network's profile
 
 ### Ordering matters
 

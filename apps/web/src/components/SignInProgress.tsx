@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { KeyRound, ShieldAlert, TimerReset } from 'lucide-react';
+import { getNetworkProfile } from '@xbam/shared/contracts';
 import type { AccountRow } from '@app/lib/types';
 import { Spinner } from './ui';
 
@@ -17,9 +18,14 @@ const CHALLENGE_WORDS: Record<string, string> = {
   phone_verification: 'a phone number or a texted code',
   captcha: 'a CAPTCHA',
   suspicious_login: 'confirmation that this sign-in was you',
-  account_locked: 'the account to be unlocked with X',
+  identity_check: 'proof of who you are',
   hardware_key: 'a hardware security key',
 };
+
+/** What a locked account is waiting for, which names the network because only it can unlock one. */
+function lockedWords(network: string): string {
+  return `the account to be unlocked with ${network}`;
+}
 
 function countdown(deadline: string | null): string | null {
   if (!deadline) return null;
@@ -44,6 +50,10 @@ export function SignInProgress({
   onCancel: () => void;
   cancelling: boolean;
 }) {
+  // The network's own name. An account on a channel with no profile keeps the
+  // wording every account had before there was a second network.
+  const network = getNetworkProfile(account.channel)?.displayName ?? 'X';
+
   // Re-renders once a second so the countdown is a countdown.
   const [, tick] = useState(0);
   useEffect(() => {
@@ -52,12 +62,15 @@ export function SignInProgress({
   }, []);
 
   if (account.status === 'CHALLENGE_REQUIRES_USER') {
-    const asking = CHALLENGE_WORDS[account.challengeKind ?? ''] ?? 'something only you can provide';
+    const asking =
+      account.challengeKind === 'account_locked'
+        ? lockedWords(network)
+        : (CHALLENGE_WORDS[account.challengeKind ?? ''] ?? 'something only you can provide');
     return (
       <div className="space-y-3 rounded-lg border border-signal-wait/40 bg-signal-wait/[0.06] p-4">
         <p className="flex items-center gap-2 text-sm text-bone">
           <ShieldAlert className="h-4 w-4 shrink-0 text-signal-wait" aria-hidden />
-          X is asking for {asking}.
+          {network} is asking for {asking}.
         </p>
         <p className="text-xs leading-relaxed text-bone-dim">
           The browser window is still open and untouched. Finish it there yourself — AI17Z does not answer security
@@ -91,7 +104,7 @@ export function SignInProgress({
       <div className="space-y-2 rounded-lg border border-ink-line bg-ink-panel px-4 py-3">
         <p className="flex items-center gap-2 text-sm text-bone">
           <KeyRound className="h-4 w-4 shrink-0 text-signal-wait" aria-hidden />
-          This account was signed in, and X has stopped accepting the stored session.
+          This account was signed in, and {network} has stopped accepting the stored session.
         </p>
         <p className="text-xs leading-relaxed text-bone-faint">
           The browser profile is intact; only the sign-in lapsed. Open sign-in to renew it.

@@ -12,7 +12,7 @@ import { screenshotUrlAllowed } from '../../packages/channels/src/postScreenshot
  * a non-browser channel always got, with no throw.
  */
 
-const UNKNOWN = ['mock', 'telegram', 'farcaster', 'threads', 'a-channel-nobody-built', ''] as const;
+const UNKNOWN = ['mock', 'telegram', 'farcaster', 'discord', 'a-channel-nobody-built', ''] as const;
 
 describe('capacity: who spends the read budget', () => {
   it('is X and Bluesky, as before', () => {

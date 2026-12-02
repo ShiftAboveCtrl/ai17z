@@ -702,3 +702,33 @@ it('accepts every regression change trigger and refuses an unknown one', async (
   await query('DELETE FROM agent_regression_changes WHERE agent_id=$1', [f.agentId]);
   await expect(query("INSERT INTO agent_regression_changes(agent_id,trigger) VALUES($1,'MANUAL')", [f.agentId])).rejects.toThrow(/check constraint/);
 });
+
+/**
+ * Threads as a browser channel.
+ *
+ * Widening `accounts.channel` for it is migration 0152, and the loop above
+ * would catch a missing one. This names the channel so that a reader looking
+ * for what guards Threads finds it, and adds the one thing the loop does not:
+ * that an account on it takes a browser session the way an X account does.
+ */
+describe('a Threads account is one the database accepts', () => {
+  it('creates one and gives it a browser session', async () => {
+    expect(CHANNELS).toContain('threads');
+    const fixture = await createFixture();
+    const account = await accountsRepo.createAccount({
+      ownerId: fixture.ownerId,
+      channel: 'threads',
+      handle: `threads_${uniqueSuffix()}`,
+    });
+    expect(account.channel).toBe('threads');
+    await accountsRepo.upsertBrowserSession({
+      accountId: account.id,
+      mode: 'MANAGED',
+      channel: 'chrome',
+      engine: 'GOOGLE_CHROME',
+      profileDir: null,
+      cdpUrl: null,
+    });
+    expect((await accountsRepo.getBrowserSession(account.id))?.engine).toBe('GOOGLE_CHROME');
+  });
+});
