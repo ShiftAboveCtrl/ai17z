@@ -17,7 +17,7 @@ import type {
 import { observeAuthPage } from './auth';
 import { THREADS_POST_MAX_CHARS, lookForPriorAttempt, publishOnPage } from './composer';
 import { goto, isAuthenticated, selfHandles, withSession } from './page';
-import { baselineFrom } from './attempt';
+import { attemptFrom } from './attempt';
 import { THREADS_URLS } from './selectors';
 
 export { observeAuthPage } from './auth';
@@ -205,18 +205,18 @@ export const threadsAdapter: ChannelAdapter = {
     // can be told apart from an older post that opens the same way, so there is
     // nothing to look for: the answer is "unknown", held for the owner and never
     // a reason to send again. Not opening a browser to say so is deliberate.
-    const baseline = me[0] ? baselineFrom(request.attemptNote, me[0]) : null;
-    if (!me[0] || !baseline) {
+    const attempt = me[0] ? attemptFrom(request.attemptNote, me[0]) : null;
+    if (!me[0] || !attempt) {
       return {
         done: false,
         remoteActionId: null,
         remoteActionUrl: null,
         detail:
-          'There is no record of what the profile held before this attempt, so a post on it cannot be told apart from an older one with the same words. It was not sent again.',
+          'There is no record of when this attempt began, so a post on the profile cannot be shown to be newer than it. It was not sent again.',
         conclusive: false,
       };
     }
-    return withSession(ctx, 'ACTION', async ({ page }) => lookForPriorAttempt(page, { text: request.text, me, baseline }));
+    return withSession(ctx, 'ACTION', async ({ page }) => lookForPriorAttempt(page, { text: request.text, me, attempt }));
   },
 
   async executeAction(ctx: ChannelContext, request: ActionRequest): Promise<ActionResult> {

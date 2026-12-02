@@ -12,7 +12,7 @@ import {
 } from '../browserKit';
 import { SEL, THREADS_URLS } from './selectors';
 import { goto, readPosts, readText, settle, tryReadPosts } from './page';
-import { attemptNote } from './attempt';
+import { attemptNote, createdSince, type Attempt } from './attempt';
 import { looksLikeThreadsBroke, profileUrl } from './targets';
 
 /**
@@ -84,14 +84,18 @@ export interface OwnPost {
  * Looks for the post this attempt made, on the page it is on.
  *
  * What counts is narrow on purpose. A post is this attempt's only when it is by
- * this account, **was not on the profile before the attempt** (`baseline`), and
- * says the whole draft once punctuation, case and spacing are put aside. A post
+ * this account, **says on its own time element that it was made at or after the
+ * attempt began**, was not among the posts seen beforehand, and says the whole
+ * draft once punctuation, case and spacing are put aside. The time is the proof;
+ * the earlier posts are an extra filter. Absence from one read of the profile
+ * proves nothing, because a page can still be drawing or show only the newest
+ * posts, so a post with no readable time, or one made earlier, is never found. A post
  * that merely opens the same way, or one that was already there, is not
  * evidence: an account that reuses a long introduction would otherwise have a
  * refused post confirmed under last week's address.
  *
- * `baseline` null means the earlier posts are not known, and then nothing can be
- * told apart from them, so nothing is found. That is the safe direction: absence
+ * `attempt` null means nothing is known about when the attempt began, and then
+ * nothing can be told apart from an older post, so nothing is found. That is the safe direction: absence
  * is held for the owner, never reported as success and never a reason to send.
  *
  * A new post that carries only the first part of the draft is returned with
@@ -103,9 +107,9 @@ export async function findOwnPost(
   text: string,
   me: readonly string[],
   pacing: ReadBackPacing = DEFAULT_READ_BACK,
-  baseline: ReadonlySet<string> | null = null,
+  attempt: Attempt | null = null,
 ): Promise<OwnPost | null> {
-  if (!baseline) return null;
+  if (!attempt) return null;
   // Sixty characters of fingerprint, not forty of raw text: stripping the
   // punctuation costs length, and a short needle matches the wrong post.
   const needle = fingerprint(text).slice(0, 60);
@@ -115,7 +119,9 @@ export async function findOwnPost(
   const scan = async (): Promise<OwnPost | null> => {
     let partial: OwnPost | null = null;
     for (const post of await readPosts(page)) {
-      if (!me.includes(post.authorHandle) || baseline.has(post.code)) continue;
+      if (!me.includes(post.authorHandle) || attempt.baseline.has(post.code)) continue;
+      // Positive evidence that it is new: its own time, at or after the start.
+      if (!createdSince(post.createdAt, attempt.startedAt)) continue;
       const seen = fingerprint(post.text);
       if (!seen.includes(needle)) continue;
       if (seen.includes(whole)) return { code: post.code, url: post.url, exact: true };
@@ -179,10 +185,10 @@ export function readBackVerdict(found: OwnPost | null) {
  */
 export async function lookForPriorAttempt(
   page: Page,
-  input: { text: string; me: readonly string[]; baseline: ReadonlySet<string>; readBack?: ReadBackPacing },
+  input: { text: string; me: readonly string[]; attempt: Attempt; readBack?: ReadBackPacing },
 ) {
   await goto(page, profileUrl(input.me[0]!));
-  return readBackVerdict(await findOwnPost(page, input.text, input.me, input.readBack, input.baseline));
+  return readBackVerdict(await findOwnPost(page, input.text, input.me, input.readBack, input.attempt));
 }
 
 /** The dialog a person can actually see. Threads renders more than one dialog node. */
@@ -316,6 +322,8 @@ export interface PublishInput {
   waits?: SubmitWaits;
   /** Stores the profile as it was before the post, with the attempt. See `attempt.ts`. */
   recordAttempt?: (note: Record<string, unknown>) => Promise<void>;
+  /** The clock, in epoch milliseconds. A seam for tests; the worker's own clock otherwise. */
+  now?: () => number;
 }
 
 /**
@@ -376,9 +384,11 @@ export async function publishOnPage(page: Page, input: PublishInput): Promise<Ac
     );
   }
   const baseline = new Set(before.filter((post) => me.includes(post.authorHandle)).map((post) => post.code));
+  // The clock this process reads, written down before anything is typed.
+  const startedAt = (input.now ?? Date.now)();
   if (input.recordAttempt) {
     try {
-      await input.recordAttempt(attemptNote(handle, [...baseline]));
+      await input.recordAttempt(attemptNote(handle, [...baseline], startedAt));
     } catch (error) {
       throw PipelineError.retryable(
         'attempt_not_recorded',
@@ -436,7 +446,7 @@ export async function publishOnPage(page: Page, input: PublishInput): Promise<Ac
   try {
     await goto(page, profileUrl(handle));
     const broke = looksLikeThreadsBroke(await readText(page));
-    readBack = await findOwnPost(page, text, me, input.readBack, baseline);
+    readBack = await findOwnPost(page, text, me, input.readBack, { baseline, startedAt });
     if (!readBack && broke) {
       await returnToIdle(page);
       return unconfirmed('Post submitted, but Threads showed an error where the profile should be, so it could not be confirmed.', {

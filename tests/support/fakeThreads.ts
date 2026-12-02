@@ -43,7 +43,12 @@ export interface Posted {
   text: string;
   /** The profile load from which this post is drawn. */
   visibleFromLoad: number;
+  /** What the post's own time element says, or null for a post drawn with no time at all. */
+  createdAt: string | null;
 }
+
+/** When the posts a test says were already there were made: long before any attempt. */
+export const LONG_AGO = '2026-11-01T09:00:00.000Z';
 
 export class FakeThreads {
   readonly escaped: string[] = [];
@@ -56,6 +61,10 @@ export class FakeThreads {
   /** When false the home page has no Create control at all. */
   composerPresent = true;
   submit: Submit = 'accepted';
+  /** When true a post the simulator makes is drawn with no time element. */
+  omitTimes = false;
+  /** Added to the time a post made by the simulator says it was created, to make it look older or newer. */
+  createdOffsetMs = 0;
   private serial = 0;
 
   private constructor(readonly browser: Browser, readonly context: BrowserContext) {}
@@ -96,7 +105,10 @@ export class FakeThreads {
         this.posts.unshift({
           code,
           text: this.submit === 'accepted_truncated' ? text.slice(0, 110) : text,
-          visibleFromLoad: this.submit === 'accepted_late' ? 2 : 1,
+          // Relative to the loads so far: a profile that lags draws the post from
+          // the second look after the submit, whatever was loaded before it.
+          visibleFromLoad: this.submit === 'accepted_late' ? this.profileLoads + 2 : 1,
+          createdAt: this.omitTimes ? null : new Date(Date.now() + this.createdOffsetMs).toISOString(),
         });
       }
       const close = ['accepted', 'vanished', 'accepted_late', 'accepted_truncated'].includes(this.submit);
@@ -114,7 +126,7 @@ export class FakeThreads {
         .map(
           (post) =>
             `<div data-pressable-container="true"><div><a href="/@${ME}">${ME}</a>` +
-            `<a href="/@${ME}/post/${post.code}"><time datetime="2026-12-01T10:00:00.000Z">now</time></a></div>` +
+            `<a href="/@${ME}/post/${post.code}">${post.createdAt ? `<time datetime="${post.createdAt}">` : '<span>'}now${post.createdAt ? '</time>' : '</span>'}</a></div>` +
             `<div><span dir="auto"><span>${escapeHtml(post.text)}</span></span></div></div>`,
         )
         .join('\n');

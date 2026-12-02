@@ -496,11 +496,13 @@ migration that widens `accounts.channel`. See `docs/architecture/THREADS.md`.
   signed-in page, and the fixtures that exercise it say they are reconstructions.
   Finding a post stands on its address, `/@author/post/<code>`, and on no class
   name.
-- **A read-back is correlated with the attempt.** A post matching the draft's
-  opening is not the post this attempt made. Threads records which posts the
-  profile held before Post is pressed (`ActionRequest.recordAttempt`, kept in the
-  action row and handed back as `attemptNote`), and only a new post carrying the
-  whole draft is success. Anything less is held for the owner and never sent again.
+- **A read-back is correlated with the attempt, on positive evidence.** A post
+  matching the draft is not the post this attempt made unless its own time says it
+  was created at or after the attempt began. Threads records the start time and the
+  posts it saw before Post is pressed (`ActionRequest.recordAttempt`, kept in the
+  action row and handed back as `attemptNote`). Absence from one read of a profile
+  is never newness. A post with no readable time, or one made earlier, is never
+  success. Anything less is held for the owner and never sent again.
 - **Code sent into a page is source text, not a compiled function.** The worker
   runs under tsx, which wraps named functions in a `__name` helper the page does
   not have; Vitest does not, so a test must run the reader under tsx

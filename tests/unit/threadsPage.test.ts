@@ -3,7 +3,7 @@ import type { Page } from 'playwright';
 import { PipelineError } from '@xbam/shared';
 import type { ActionRequest, ChannelContext, VerificationResult } from '../../packages/channels/src/contract';
 import { observeAuthPage } from '../../packages/channels/src/threads/auth';
-import { attemptNote, baselineFrom } from '../../packages/channels/src/threads/attempt';
+import { attemptFrom, attemptNote, createdSince, type Attempt } from '../../packages/channels/src/threads/attempt';
 import {
   findOwnPost,
   lookForPriorAttempt,
@@ -13,7 +13,7 @@ import {
 } from '../../packages/channels/src/threads/composer';
 import { readPosts } from '../../packages/channels/src/threads/page';
 import { threadsAdapter } from '../../packages/channels/src/threads/index';
-import { CODE_MINE, FakeThreads, ME } from '../support/fakeThreads';
+import { CODE_MINE, FakeThreads, LONG_AGO, ME } from '../support/fakeThreads';
 
 /**
  * Threads, read and written through a page the test controls.
@@ -48,6 +48,8 @@ beforeEach(async () => {
   fake.composerPresent = true;
   fake.submit = 'accepted';
   fake.profileBroken = false;
+  fake.omitTimes = false;
+  fake.createdOffsetMs = 0;
   notes.length = 0;
   await page?.close();
   page = await fake.page();
@@ -128,7 +130,7 @@ describe('reading posts off a profile', () => {
 describe('finding a post that is ours', () => {
   const NO_RELOAD = { waitBeforeLookMs: () => 0, reloads: 0 };
   /** A profile read before the attempt that held none of the posts under test. */
-  const NOTHING_BEFORE: ReadonlySet<string> = new Set();
+  const NOTHING_BEFORE: Attempt = { baseline: new Set(), startedAt: Date.parse('2026-11-01T00:00:00.000Z') };
 
   it('matches on author and text, and says whether it carries the whole draft', async () => {
     await profile();
@@ -253,10 +255,25 @@ describe('publishing one post', () => {
 
   it('looks again when the profile lags, rather than calling a live post lost', async () => {
     fake.submit = 'accepted_late';
-    const result = await publish('This one only shows up on the second look.');
+    const loadsBefore = () => fake.profileLoads;
+    let atSubmit = -1;
+    const result = await publish('This one only shows up on the second look.', {
+      recordAttempt: async () => {
+        // Called after the profile was read for the baseline and before Post.
+        atSubmit = loadsBefore();
+      },
+    });
     expect(result.verification.evidence).toMatchObject({ readBackConfirmed: true });
-    expect(fake.profileLoads).toBeGreaterThanOrEqual(2);
+    // The first read-back does not draw it, so a reload and a second read happened.
+    expect(fake.profileLoads - atSubmit).toBeGreaterThanOrEqual(2);
     expect(fake.submissions).toHaveLength(1);
+  }, 60_000);
+
+  it('does not call a lagging post lost or found when it is not allowed to look again', async () => {
+    fake.submit = 'accepted_late';
+    const result = await publish('This one is still drawing when the only look is taken.', { readBack: { waitBeforeLookMs: () => 0, reloads: 0 } });
+    expect(result.remoteActionId).toBeNull();
+    expect(result.verification.evidence).toMatchObject({ readBackConfirmed: false });
   }, 60_000);
 
   it('stops with a retryable error, having typed nothing, when no composer opens', async () => {
@@ -350,29 +367,36 @@ describe('what the Threads adapter refuses, in a sentence and before it opens a 
 });
 
 /**
- * A post is this attempt's only if it was not there before it.
+ * A post is this attempt's only if its own time says it is newer than the attempt.
  *
  * The first version of the read-back matched the first sixty characters of the
- * draft against any of the account's recent posts, so an account that opens its
- * weekly report the same way every week had a refused new post confirmed under
- * last week's address, and a recovery reported an action that never happened as
- * done. What was on the profile beforehand is written down before Post is
- * pressed and everything afterwards is judged against it.
+ * draft against any recent post. The second excluded posts seen before Post was
+ * pressed, which treats absence from one read of the profile as proof of
+ * newness, and a profile that draws late or shows only the newest posts omits
+ * posts that exist. Newness now rests on the post's own `datetime`, against a
+ * clock written down before anything is typed; the earlier posts are an extra
+ * filter and never the proof.
  */
 describe('telling the post this attempt made from an older one', () => {
   const OLD = 'Here is the weekly field report from the workshop and the latest results. The red glaze worked.';
   const NEW = 'Here is the weekly field report from the workshop and the latest results. The blue glaze failed.';
-  const seedOld = (text = OLD) => fake.posts.unshift({ code: 'OldPost001', text, visibleFromLoad: 1 });
+  const seedOld = (text = OLD, visibleFromLoad = 1) =>
+    fake.posts.unshift({ code: 'OldPost001', text, visibleFromLoad, createdAt: LONG_AGO });
   const NO_WAIT = { waitBeforeLookMs: () => 0, reloads: 0 };
+  /** An attempt that began a minute ago, which is what a recovery is handed. */
+  const began = (...codes: string[]): Attempt => ({ baseline: new Set(codes), startedAt: Date.now() - 60_000 });
+  const justNow = () => new Date().toISOString();
 
   describe('a fresh send', () => {
-    it('writes down what the profile held before anything is typed, and before Post is pressed', async () => {
+    it('writes down what the profile held and when the attempt began, before Post is pressed', async () => {
       seedOld();
+      const before = Date.now();
       await publish(NEW);
       expect(notes).toHaveLength(1);
       expect(notes[0]!.submissionsSoFar).toBe(0);
-      expect(notes[0]!.note).toMatchObject({ kind: 'threads.profile_before_post', handle: ME });
+      expect(notes[0]!.note).toMatchObject({ kind: 'threads.attempt_start', handle: ME });
       expect(notes[0]!.note.codes).toEqual(expect.arrayContaining(['OldPost001', CODE_MINE]));
+      expect(notes[0]!.note.startedAt).toBeGreaterThanOrEqual(before);
     }, 60_000);
 
     it('does not confirm a refused post under an older post with the same opening', async () => {
@@ -392,12 +416,46 @@ describe('telling the post this attempt made from an older one', () => {
       expect(result.verification.evidence).toMatchObject({ readBackConfirmed: false });
     }, 60_000);
 
+    it('does not confirm a refused post under an older identical post that the first read of the profile did not draw', async () => {
+      // The profile is still drawing when it is read before the attempt, so the
+      // baseline lacks a post that exists. Absence is not newness: the post's own
+      // time says it is old.
+      seedOld(NEW, 2);
+      fake.submit = 'refused_composer_open';
+      const result = await publish(NEW);
+      expect(notes[0]!.note.codes).not.toContain('OldPost001');
+      expect(fake.submissions).toEqual([NEW]);
+      expect(result.remoteActionId).toBeNull();
+      expect(result.verification.evidence).toMatchObject({ readBackConfirmed: false });
+    }, 60_000);
+
     it('confirms the new post under its own address when it was accepted', async () => {
       seedOld();
       const result = await publish(NEW);
       expect(result.verification.evidence).toMatchObject({ readBackConfirmed: true, draftExact: true });
       expect(result.remoteActionId).toMatch(/^Fake/);
       expect(result.remoteActionId).not.toBe('OldPost001');
+    }, 60_000);
+
+    it('holds a matching post that shows no time at all', async () => {
+      fake.omitTimes = true;
+      const result = await publish(NEW);
+      expect(fake.submissions).toEqual([NEW]);
+      expect(result.remoteActionId).toBeNull();
+      expect(result.verification.evidence).toMatchObject({ readBackConfirmed: false });
+    }, 60_000);
+
+    it('holds a matching post whose time is before the attempt began', async () => {
+      fake.createdOffsetMs = -10 * 60_000;
+      const result = await publish(NEW);
+      expect(result.remoteActionId).toBeNull();
+      expect(result.verification.evidence).toMatchObject({ readBackConfirmed: false });
+    }, 60_000);
+
+    it('still confirms a post stamped a little before the start, which is clock skew and not age', async () => {
+      fake.createdOffsetMs = -30_000;
+      const result = await publish(NEW);
+      expect(result.verification.evidence).toMatchObject({ readBackConfirmed: true });
     }, 60_000);
 
     it('holds a new post that carries only part of the draft, and says its address', async () => {
@@ -413,59 +471,94 @@ describe('telling the post this attempt made from an older one', () => {
   });
 
   describe('a recovery', () => {
-    const baselineOf = (...codes: string[]): ReadonlySet<string> => new Set(codes);
-
     it('says unknown, not done, for an older post with the same opening and nothing new', async () => {
       seedOld();
-      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], baseline: baselineOf('OldPost001', CODE_MINE, 'D1xYzAbCdEf'), readBack: NO_WAIT });
+      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], attempt: began('OldPost001', CODE_MINE, 'D1xYzAbCdEf'), readBack: NO_WAIT });
+      expect(verdict).toMatchObject({ done: false, conclusive: false, remoteActionId: null });
+    });
+
+    it('says unknown, not done, for an older identical post that the baseline never saw', async () => {
+      // The delayed-existing-post case, for recovery. The baseline lacks the old
+      // post, and only its own time keeps it from being called the attempt's.
+      seedOld(NEW);
+      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], attempt: began(CODE_MINE, 'D1xYzAbCdEf'), readBack: NO_WAIT });
       expect(verdict).toMatchObject({ done: false, conclusive: false, remoteActionId: null });
     });
 
     it('says done, and conclusively, for a new post that carries the whole draft', async () => {
       seedOld();
-      fake.posts.unshift({ code: 'NewPost002', text: NEW, visibleFromLoad: 1 });
-      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], baseline: baselineOf('OldPost001', CODE_MINE, 'D1xYzAbCdEf'), readBack: NO_WAIT });
+      fake.posts.unshift({ code: 'NewPost002', text: NEW, visibleFromLoad: 1, createdAt: justNow() });
+      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], attempt: began('OldPost001', CODE_MINE, 'D1xYzAbCdEf'), readBack: NO_WAIT });
       expect(verdict).toMatchObject({ done: true, conclusive: true, remoteActionId: 'NewPost002' });
     });
 
-    it('never calls a partial match proof, even when the older post is not in the baseline', async () => {
-      seedOld();
-      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], baseline: baselineOf(), readBack: NO_WAIT });
+    it('says unknown for a matching post with no time, even when it is not in the baseline', async () => {
+      fake.posts.unshift({ code: 'NewPost002', text: NEW, visibleFromLoad: 1, createdAt: null });
+      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], attempt: began(), readBack: NO_WAIT });
+      expect(verdict).toMatchObject({ done: false, conclusive: false, remoteActionId: null });
+    });
+
+    it('says unknown for a matching post timed before the attempt, even when it is not in the baseline', async () => {
+      fake.posts.unshift({ code: 'NewPost002', text: NEW, visibleFromLoad: 1, createdAt: new Date(Date.now() - 3_600_000).toISOString() });
+      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], attempt: began(), readBack: NO_WAIT });
+      expect(verdict).toMatchObject({ done: false, conclusive: false, remoteActionId: null });
+    });
+
+    it('never calls a partial match proof, even when it is new', async () => {
+      fake.posts.unshift({ code: 'NewPost002', text: NEW.slice(0, 80), visibleFromLoad: 1, createdAt: justNow() });
+      const verdict = await lookForPriorAttempt(page, { text: NEW, me: [ME], attempt: began(), readBack: NO_WAIT });
       expect(verdict).toMatchObject({ done: false, conclusive: false });
       expect(verdict.detail).toMatch(/only part of this text/);
     });
 
-    it('finds nothing when the baseline is not known, which is the safe answer', async () => {
-      fake.posts.unshift({ code: 'NewPost002', text: NEW, visibleFromLoad: 1 });
+    it('finds nothing when nothing is known about the attempt, which is the safe answer', async () => {
+      fake.posts.unshift({ code: 'NewPost002', text: NEW, visibleFromLoad: 1, createdAt: justNow() });
       await page.goto(`https://www.threads.com/@${ME}`, { waitUntil: 'domcontentloaded' });
       expect(await findOwnPost(page, NEW, [ME], NO_WAIT, null)).toBeNull();
     });
 
-    it('is answered by the adapter, without a browser, as unknown when the attempt left no note', async () => {
+    it('is answered by the adapter, without a browser, as unknown when the attempt left no usable note', async () => {
       const ctx = { account: { handle: ME, settings: {} } } as unknown as ChannelContext;
-      const noNote = await threadsAdapter.wasAlreadyDone!(ctx, { type: 'POST', targetRef: null, text: NEW, idempotencyKey: 'k', dryRun: false });
+      const ask = (attemptNoteValue?: Record<string, unknown>) =>
+        threadsAdapter.wasAlreadyDone!(ctx, {
+          type: 'POST',
+          targetRef: null,
+          text: NEW,
+          idempotencyKey: 'k',
+          dryRun: false,
+          ...(attemptNoteValue ? { attemptNote: attemptNoteValue } : {}),
+        });
+      const noNote = await ask();
       expect(noNote).toMatchObject({ done: false, conclusive: false });
-      expect(noNote.detail).toMatch(/no record of what the profile held/);
-      const wrongAccount = await threadsAdapter.wasAlreadyDone!(ctx, {
-        type: 'POST',
-        targetRef: null,
-        text: NEW,
-        idempotencyKey: 'k',
-        dryRun: false,
-        attemptNote: attemptNote('somebody_else', ['OldPost001']),
-      });
-      expect(wrongAccount).toMatchObject({ done: false, conclusive: false });
+      expect(noNote.detail).toMatch(/no record of when this attempt began/);
+      expect(await ask(attemptNote('somebody_else', ['OldPost001'], Date.now()))).toMatchObject({ done: false, conclusive: false });
+      // A note from before the start time was written down cannot prove anything.
+      expect(await ask({ kind: 'threads.attempt_start', handle: ME, codes: [] })).toMatchObject({ done: false, conclusive: false });
     });
 
     it('reads a note back only if it is the right kind, for this account, and well formed', () => {
-      expect(baselineFrom(attemptNote(ME, ['a1', 'b2']), ME)).toEqual(new Set(['a1', 'b2']));
-      expect(baselineFrom(attemptNote('other', ['a1']), ME)).toBeNull();
-      expect(baselineFrom({ kind: 'something.else', handle: ME, codes: [] }, ME)).toBeNull();
-      expect(baselineFrom({ kind: 'threads.profile_before_post', handle: ME, codes: [1] }, ME)).toBeNull();
-      expect(baselineFrom({ kind: 'threads.profile_before_post', handle: ME }, ME)).toBeNull();
-      expect(baselineFrom(null, ME)).toBeNull();
+      const at = Date.parse('2026-12-02T09:00:00.000Z');
+      expect(attemptFrom(attemptNote(ME, ['a1', 'b2'], at), ME)).toEqual({ baseline: new Set(['a1', 'b2']), startedAt: at });
+      expect(attemptFrom(attemptNote('other', ['a1'], at), ME)).toBeNull();
+      expect(attemptFrom({ kind: 'something.else', handle: ME, codes: [], startedAt: at }, ME)).toBeNull();
+      expect(attemptFrom({ kind: 'threads.attempt_start', handle: ME, codes: [1], startedAt: at }, ME)).toBeNull();
+      expect(attemptFrom({ kind: 'threads.attempt_start', handle: ME, startedAt: at }, ME)).toBeNull();
+      expect(attemptFrom({ kind: 'threads.attempt_start', handle: ME, codes: [] }, ME)).toBeNull();
+      expect(attemptFrom({ kind: 'threads.attempt_start', handle: ME, codes: [], startedAt: 'yesterday' }, ME)).toBeNull();
+      expect(attemptFrom({ kind: 'threads.attempt_start', handle: ME, codes: [], startedAt: 0 }, ME)).toBeNull();
+      expect(attemptFrom(null, ME)).toBeNull();
       // An empty profile is a baseline; a missing note is not.
-      expect(baselineFrom(attemptNote(ME, []), ME)).toEqual(new Set());
+      expect(attemptFrom(attemptNote(ME, [], at), ME)).toEqual({ baseline: new Set(), startedAt: at });
+    });
+
+    it('counts a post as new only on a readable time at or after the start less the skew', () => {
+      const start = Date.parse('2026-12-02T09:00:00.000Z');
+      expect(createdSince('2026-12-02T09:00:01.000Z', start)).toBe(true);
+      expect(createdSince('2026-12-02T08:59:00.000Z', start)).toBe(true);
+      expect(createdSince('2026-12-02T08:57:00.000Z', start)).toBe(false);
+      expect(createdSince(null, start)).toBe(false);
+      expect(createdSince('', start)).toBe(false);
+      expect(createdSince('2 hours ago', start)).toBe(false);
     });
   });
 

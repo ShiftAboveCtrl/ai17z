@@ -79,9 +79,10 @@ Threads': selectors, wording, and the order of the steps.
 `publishOnPage` runs the whole of it against a page, so a test can drive it
 without a session.
 
-1. Read the account's profile and write down which of its posts are already
-   there, with the attempt (`recordAttempt`, kept in the action row). If the
-   profile cannot be read, or the note cannot be stored, nothing is typed.
+1. Read the account's profile, and write down which of its posts are already
+   there and the time the attempt began, by this machine's clock, with the attempt
+   (`recordAttempt`, kept in the action row). If the profile cannot be read, or
+   the note cannot be stored, nothing is typed.
 2. Open the home page and find a composer: one already on the page, or the one
    the Create control opens. The editor is focused and typed into, never clicked.
 3. Type the draft in chunks and read the whole of it back before anything is
@@ -94,13 +95,29 @@ without a session.
    again up to three times, because a profile lags behind a post Threads has
    accepted.
 
-**What counts as the post.** A post by this account that was **not** in the note
-and says the **whole** draft once punctuation, case and spacing are put aside.
-An older post that opens the same way, an older post with exactly the same words,
-and a new post carrying only part of the draft are all *not* confirmation. An
-account that opens its weekly report the same way every week must not have a
-refused post confirmed under last week's address. A new post with only part of the
-draft is public and so is never sent again; it is held with its address.
+**What counts as the post.** A post by this account that says the **whole**
+draft once punctuation, case and spacing are put aside, **and whose own time
+element says it was created at or after the attempt began** (less two minutes,
+for the difference between this machine's clock and Threads'). The time is the
+proof of newness. The posts noted beforehand are an extra filter and never the
+proof, because *absence from one read of the profile is not newness*: a profile
+that is still drawing, or that shows only the newest twenty posts, omits posts
+that exist, and an older post with the very same words that drew a moment later
+was once confirmed as the post this attempt made. So these are all *not*
+confirmation, and are held for the owner and never sent again:
+
+- an older post that opens the same way, or has exactly the same words;
+- an older identical post that the first read of the profile did not draw;
+- a matching post with no readable time, or one timed before the attempt;
+- a new post carrying only part of the draft. That one is public, so it is never
+  sent again, and it is held with its address.
+
+The read before the attempt cannot reliably tell a profile that is still loading,
+or one that shows fewer posts than it has, from an account with nothing on it, and
+Threads' markup is unverified, so nothing relies on it: it is retryable only when
+the page cannot be read at all, or shows Threads' own error. The time rule is what
+makes a mistaken baseline harmless. How reliable a post's `datetime` is on the
+live site is not verified.
 
 **Three outcomes, and what each means.** Found on the profile is *confirmed*.
 Anything from the first press of Post that cannot end in a found post is
@@ -118,9 +135,9 @@ the composer did.
 
 **An action left `EXECUTING` by a dead worker is retaken, then checked.**
 `wasAlreadyDone` is handed the note the attempt stored (`attemptNote`) and looks
-for a post that is new against it and carries the whole text. Finding it is proof
-(`conclusive: true`). With no note there is nothing to tell a match from an older
-post, so it says unknown without opening a browser. Not finding it is never proof, because a profile lags, so
+for a post that is dated at or after the attempt's start, is not among those it
+noted, and carries the whole text. Finding it is proof
+(`conclusive: true`). With no note there is no start time to measure a post against, so it says unknown without opening a browser. Not finding it is never proof, because a profile lags, so
 absence is reported without `conclusive` and anything that must never send twice
 reads it as unknown.
 
