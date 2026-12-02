@@ -572,8 +572,12 @@ export async function replyOnPage(
 ): Promise<ActionResult> {
   const statusId = extractStatusId(verification.targetRef)!;
   const anchor = articleForStatus(statusId);
+  // Where this attempt stopped relative to its submit, as in `postOwn`. A later
+  // section of a development update thread is sent through here, and one that
+  // stopped before Post was pressed has to be retryable without asking the account.
+  const boundary = submitBoundary();
 
-  return withSession(ctx, 'ACTION', async ({ page }) => {
+  return boundary.guard(() => withSession(ctx, 'ACTION', async ({ page }) => {
     // Navigate here rather than trusting where verifyAction left the tab.
     //
     // Verification and execution are separate leases, and anything else can
@@ -651,6 +655,9 @@ export async function replyOnPage(
       throw error;
     }
 
+    // Crossed before the call: a click that landed and then reported a failure is
+    // exactly the case the boundary is for.
+    boundary.cross();
     await submitComposer(page, opened);
 
     // Whichever composer it was, it going away is the signal X accepted it.
@@ -731,5 +738,5 @@ export async function replyOnPage(
         },
       },
     };
-  });
+  }));
 }

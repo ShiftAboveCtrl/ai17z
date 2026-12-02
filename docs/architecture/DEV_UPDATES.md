@@ -120,6 +120,14 @@ failed one keeps its words and history with a line saying it was set aside. A
 published update, one held for review, and one that may have reached the
 account still refuse the repeat.
 
+The same holds for a thread, one action per part. The adapter marks a part that
+stopped before Post was pressed (a thread's replies as well as its first post),
+so that part is retried without asking the account, the thread resumes from it,
+and parts already read back are never sent again. A part that was submitted and
+could not be read back is still held. A failed thread, or a failed single post,
+may be submitted again as a thread when none of its parts reached the account;
+once any part is public the repeat is refused.
+
 ## Threads
 
 Send `parts` instead of `post` for a detailed update: one to six strings, each
