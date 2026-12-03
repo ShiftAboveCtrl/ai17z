@@ -18,7 +18,7 @@ import {
 import { SEL, X_URLS, articleForStatus } from './selectors';
 import { goto, readArticle, selfHandles, settle, withSession } from './page';
 import { anchorTarget } from './engagement';
-import { buildStatusUrl, extractStatusId, normalizeHandle } from './targets';
+import { buildStatusUrl, extractStatusId, normalizeHandle, replyTargetAllowed } from './targets';
 
 /**
  * Writing something and confirming it arrived.
@@ -572,8 +572,12 @@ export async function replyOnPage(
 ): Promise<ActionResult> {
   const statusId = extractStatusId(verification.targetRef)!;
   const anchor = articleForStatus(statusId);
+  // Where this attempt stopped relative to its submit, as in `postOwn`. A later
+  // section of a development update thread is sent through here, and one that
+  // stopped before Post was pressed has to be retryable without asking the account.
+  const boundary = submitBoundary();
 
-  return withSession(ctx, 'ACTION', async ({ page }) => {
+  return boundary.guard(() => withSession(ctx, 'ACTION', async ({ page }) => {
     // Navigate here rather than trusting where verifyAction left the tab.
     //
     // Verification and execution are separate leases, and anything else can
@@ -590,7 +594,21 @@ export async function replyOnPage(
     const onPage = await anchorTarget(page, statusId, url);
     const article = page.locator(anchor).first();
 
-    if (onPage.authorHandle && selfHandles(ctx).includes(onPage.authorHandle)) {
+    // The same decision `verifyAnchoredAction` made, asked again on the page as it
+    // is now. Replying to this account's own post is refused unless it is exactly
+    // the previous part of a thread the runtime confirmed (`threadContinuation`).
+    // This check used to refuse every self target, so part one of every thread was
+    // verified and then rejected here, after part zero was already public.
+    if (
+      !replyTargetAllowed({
+        type: request.type,
+        targetStatusId: statusId,
+        anchoredStatusId: onPage.statusId,
+        authorHandle: onPage.authorHandle,
+        selfHandles: selfHandles(ctx),
+        ...(request.threadContinuation ? { previousPartStatusId: request.threadContinuation.previousPartStatusId } : {}),
+      })
+    ) {
       throw PipelineError.permanent('self_reply', `The target post belongs to this account (@${onPage.authorHandle}).`);
     }
 
@@ -651,6 +669,9 @@ export async function replyOnPage(
       throw error;
     }
 
+    // Crossed before the call: a click that landed and then reported a failure is
+    // exactly the case the boundary is for.
+    boundary.cross();
     await submitComposer(page, opened);
 
     // Whichever composer it was, it going away is the signal X accepted it.
@@ -731,5 +752,5 @@ export async function replyOnPage(
         },
       },
     };
-  });
+  }));
 }
