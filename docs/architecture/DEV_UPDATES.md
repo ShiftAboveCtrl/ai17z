@@ -154,7 +154,10 @@ cooldowns or project spacing. Pause, health and permission gates still apply.
 A failure stops publishing and records every confirmed part with its link;
 recovery skips durable
 completed parts and asks `wasAlreadyDone` before retrying an unsettled attempt.
-Unknown remote outcomes stop without sending again. Every section needs a read
+The one exception is a part whose last attempt the adapter marked as ended
+before its submit (`NOT_SENT`, see Failing before the submit): nothing reached
+the account, so it is retried without asking. Unknown remote outcomes stop
+without sending again. Every section needs a read
 back and a published status id before the next one can start. Attachments go
 with the first part. The project ceiling counts a thread as one update, while
 account action limits still count every published part. Rehearsal checks every
@@ -261,8 +264,11 @@ one left EXECUTING by a dead worker) is sent again only if the channel's
 read-back says, conclusively, that it never arrived (`conclusive: true` on a
 `done: false` answer). No read-back, one that throws, or an absence the channel
 cannot prove stops the update as FAILED with a reason saying it may or may not
-have posted. A send that timed out after the remote accepted it therefore
-cannot post twice. X never claims conclusive absence: a profile timeline lags,
+have posted. The one exception is an earlier attempt that provably never
+reached the submit: the adapter marked it `NOT_SENT` and its row was FAILED
+(not left EXECUTING), so there is nothing on the account to look for and the
+retry goes ahead without asking. A send that timed out after the remote
+accepted it therefore cannot post twice. X never claims conclusive absence: a profile timeline lags,
 and a scan whose count or reload failed reads as empty.
 
 The read-back looks for the text of the attempt that was actually made, which
@@ -276,7 +282,8 @@ From there the executor applies the capability re-check, account cadence and
 quiet hours, the agent's rate policy, the global pause, duplicate suppression,
 the action idempotency key and the recovery read-back, exactly as for any post.
 A retryable failure is retried inside the job; an ambiguous send is never
-blindly retried, because the action row and `wasAlreadyDone` decide.
+blindly retried, because the action row and `wasAlreadyDone` decide. An attempt
+marked `NOT_SENT` is not ambiguous and skips the read-back.
 
 The job is a rehearsal when the project rehearses or the agent's policy says
 rehearse by default.
@@ -508,9 +515,12 @@ sender access and cannot approve or publish updates.
   the last 24 hours, including rehearsals and sends that later failed, so it
   errs towards handing over less. The send-time guard counts real executed
   posts, which is the number people actually see.
-- A FAILED or CANCELLED update is final. The fingerprints stay, so the same
-  title will be refused as a duplicate; resubmit with a new title if it should
-  go again.
+- A FAILED or CANCELLED update is final, and its fingerprints stay, so the same
+  title is refused as a duplicate. The exception is a FAILED update that
+  provably never reached the account (every action marked `NOT_SENT`, or an
+  older failure whose trace shows it stopped while opening or typing): its keys
+  are released and the sender may submit the same title again, as a post or as a
+  thread. Anything else, resubmit with a new title if it should go again.
 - An owner rejection at the agent gate scrubs the update's words, but the job's
   own record of the draft stays where the review queue keeps every rejected
   draft.
@@ -519,5 +529,7 @@ sender access and cannot approve or publish updates.
   update is never reported REJECTED after it may have gone out.
 - Channels without a conclusive read-back (the mock and X today) never retry
   a development update after an attempted send; it ends FAILED and says why.
+  An attempt the adapter marked as ended before its submit was not an attempted
+  send, and is retried.
 - The safety rules are pattern based. They refuse generously, and they are a
   floor, not a substitute for the sender only sharing what is public.

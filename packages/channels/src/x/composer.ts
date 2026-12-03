@@ -18,7 +18,7 @@ import {
 import { SEL, X_URLS, articleForStatus } from './selectors';
 import { goto, readArticle, selfHandles, settle, withSession } from './page';
 import { anchorTarget } from './engagement';
-import { buildStatusUrl, extractStatusId, normalizeHandle } from './targets';
+import { buildStatusUrl, extractStatusId, normalizeHandle, replyTargetAllowed } from './targets';
 
 /**
  * Writing something and confirming it arrived.
@@ -594,7 +594,21 @@ export async function replyOnPage(
     const onPage = await anchorTarget(page, statusId, url);
     const article = page.locator(anchor).first();
 
-    if (onPage.authorHandle && selfHandles(ctx).includes(onPage.authorHandle)) {
+    // The same decision `verifyAnchoredAction` made, asked again on the page as it
+    // is now. Replying to this account's own post is refused unless it is exactly
+    // the previous part of a thread the runtime confirmed (`threadContinuation`).
+    // This check used to refuse every self target, so part one of every thread was
+    // verified and then rejected here, after part zero was already public.
+    if (
+      !replyTargetAllowed({
+        type: request.type,
+        targetStatusId: statusId,
+        anchoredStatusId: onPage.statusId,
+        authorHandle: onPage.authorHandle,
+        selfHandles: selfHandles(ctx),
+        ...(request.threadContinuation ? { previousPartStatusId: request.threadContinuation.previousPartStatusId } : {}),
+      })
+    ) {
       throw PipelineError.permanent('self_reply', `The target post belongs to this account (@${onPage.authorHandle}).`);
     }
 
