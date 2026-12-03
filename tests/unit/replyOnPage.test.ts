@@ -140,10 +140,15 @@ vi.mock('../../packages/channels/src/x/page', async (original) => {
   };
 });
 vi.mock('../../packages/channels/src/x/engagement', () => ({
-  anchorTarget: async () => ({ statusId: TARGET, authorHandle: authorOnPage, text: 'The previous part.' }),
+  // The page as it is when the reply runs, which is not necessarily the page verification saw.
+  anchorTarget: async () => ({ statusId: anchoredStatusId, authorHandle: authorAtExecution, text: 'The previous part.' }),
 }));
 
-let authorOnPage = ME;
+/** Who wrote the post when it was verified, and who has written it by the time the reply runs. */
+let authorAtVerification = ME;
+let authorAtExecution = ME;
+/** The status id the freshly loaded article reports. `replyOnPage` must judge this one and not the id it was asked for. */
+let anchoredStatusId = TARGET;
 
 const ctx = { account: { handle: ME, settings: {} } } as never;
 
@@ -163,15 +168,17 @@ function verified(req: never) {
     request: req,
     statusId: TARGET,
     selfHandles: [ME],
-    snapshot: { statusId: TARGET, authorHandle: authorOnPage, text: 'The previous part.' },
+    snapshot: { statusId: TARGET, authorHandle: authorAtVerification, text: 'The previous part.' },
   });
-  return { ...result, targetRef: TARGET, targetAuthorHandle: authorOnPage } as never;
+  return { ...result, targetRef: TARGET, targetAuthorHandle: authorAtVerification } as never;
 }
 
 beforeEach(() => {
   scene = freshScene();
   page = fakePage();
-  authorOnPage = ME;
+  authorAtVerification = ME;
+  authorAtExecution = ME;
+  anchoredStatusId = TARGET;
 });
 
 afterEach(() => {
@@ -208,10 +215,41 @@ describe('replying to this account\'s own post', () => {
   }, 60_000);
 
   it('still replies to somebody else\'s post, as before', async () => {
-    authorOnPage = 'reader';
+    authorAtVerification = 'reader';
+    authorAtExecution = 'reader';
     const { error } = await outcome(request());
     expect(error).toBeNull();
     expect(scene.clicks).toBe(1);
+  }, 60_000);
+
+  it('judges the article it loaded, not the id it was asked for', async () => {
+    // Verified against the previous part, but the freshly loaded article now
+    // reports another status. Trusting the requested id would reply into whatever
+    // the page is showing, so it is refused with nothing typed.
+    anchoredStatusId = '777777';
+    const { error } = await outcome(request(continuation));
+    expect(error).toMatchObject({ reason: 'self_reply', errorClass: 'PERMANENT' });
+    expect(scene.typed).toEqual([]);
+    expect(scene.clicks).toBe(0);
+  }, 60_000);
+
+  it('refuses a mismatched article even when somebody else wrote it', async () => {
+    authorAtVerification = 'reader';
+    authorAtExecution = 'reader';
+    anchoredStatusId = '777777';
+    const { error } = await outcome(request());
+    expect(error).toMatchObject({ reason: 'self_reply', errorClass: 'PERMANENT' });
+    expect(scene.typed).toEqual([]);
+    expect(scene.clicks).toBe(0);
+  }, 60_000);
+
+  it('refuses when the post is this account\'s own at execution, though it was somebody else\'s at verification', async () => {
+    authorAtVerification = 'reader';
+    authorAtExecution = ME;
+    const { error } = await outcome(request());
+    expect(error).toMatchObject({ reason: 'self_reply', errorClass: 'PERMANENT' });
+    expect(scene.typed).toEqual([]);
+    expect(scene.clicks).toBe(0);
   }, 60_000);
 });
 
